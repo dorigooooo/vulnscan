@@ -18,7 +18,9 @@ from ipaddress import ip_address
 from math import isfinite
 from pathlib import Path
 from typing import Literal, TypeAlias, cast
-from xml.etree.ElementTree import Element  # nosec B405 - Element annotation only.
+
+# Element is used for annotations only.
+from xml.etree.ElementTree import Element  # nosec B405
 
 from .nmap_evidence import port_observations
 from .targets import Address, TargetScope
@@ -36,7 +38,7 @@ _PORT_STATES = {
     "open", "closed", "filtered", "unfiltered", "open|filtered", "closed|filtered", "unknown"
 }
 _MAX_INPUT_BYTES = 64 * 1024 * 1024
-_MAC = re.compile(r"(?:[0-9a-f]{12}|[0-9a-f]{2}(?::[0-9a-f]{2}){5}|[0-9a-f]{2}(?:-[0-9a-f]{2}){5})", re.I)
+_MAC = re.compile(r"(?:[0-9a-f]{12}|[0-9a-f]{2}(?::[0-9a-f]{2}){5}|[0-9a-f]{2}(?:-[0-9a-f]{2}){5})", re.IGNORECASE)
 _NMAP_FLAGS = {"-sS", "-sT", "-sU", "-sV", "-sC", "-Pn", "-sn", "-n", "-6", "--open", "--version-light", "--version-all"}
 _PORT_SPEC = re.compile(r"(?:[TUSP]:)?\d+(?:-\d+)?(?:,(?:[TUSP]:)?\d+(?:-\d+)?)*")
 _SCRIPTS = {"ssl-cert", "ssl-enum-ciphers", "http-headers", "http-title"}
@@ -182,18 +184,18 @@ def _nmap_options(root: Element) -> tuple[str, ...]:
     except ValueError:
         tokens = []
     options = {token for token in tokens if token in _NMAP_FLAGS}
-    for index, token in enumerate(tokens):
+    for index, option in enumerate(tokens):
         following = tokens[index + 1] if index + 1 < len(tokens) else ""
-        if token.startswith("-p") and not token.startswith("--"):
-            ports = token[2:] or following
+        if option.startswith("-p") and not option.startswith("--"):
+            ports = option[2:] or following
             if len(ports) <= 512 and _PORT_SPEC.fullmatch(ports):
                 options.add(f"-p {ports}")
-        if token == "--top-ports" or token.startswith("--top-ports="):
-            count = token.partition("=")[2] or following
+        if option == "--top-ports" or option.startswith("--top-ports="):
+            count = option.partition("=")[2] or following
             if re.fullmatch(r"[0-9]{1,5}", count):
                 options.add(f"--top-ports {count}")
-        if token == "--script" or token.startswith("--script="):
-            names = (token.partition("=")[2] or following).split(",")
+        if option == "--script" or option.startswith("--script="):
+            names = (option.partition("=")[2] or following).split(",")
             options.update(f"--script {name}" for name in names if name in _SCRIPTS)
     return tuple(sorted(options))
 

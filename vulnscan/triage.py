@@ -33,13 +33,13 @@ def load_triage(path: str | Path | None = None) -> dict[str, TriageDecision]:
             raise ValueError("the triage file exceeds the size limit")
         document = json.loads(content, object_pairs_hook=_unique_keys)
         if not isinstance(document, dict):
-            raise ValueError("expected a JSON object keyed by finding_key")
+            raise TypeError("expected a JSON object keyed by finding_key")
         return {key: _decision(value) for key, value in document.items()}
     except FileNotFoundError as exc:
         if path is None:
             return {}
         raise ValueError(f"Triage file not found: {file}") from exc
-    except (OSError, ValueError, RecursionError) as exc:
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
         raise ValueError(f"Invalid triage file {file}: {exc}") from exc
 
 
@@ -54,7 +54,7 @@ def _unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 def _decision(value: object) -> TriageDecision:
     if not isinstance(value, dict):
-        raise ValueError("each triage entry must be an object")
+        raise TypeError("each triage entry must be an object")
     status = _field(value, "status")
     if status not in {"false_positive", "risk_accepted"}:
         raise ValueError("triage status must be false_positive or risk_accepted")

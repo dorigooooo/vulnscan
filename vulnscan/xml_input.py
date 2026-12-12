@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from xml.etree import ElementTree  # nosec B405 - Used only to construct the element tree.
-from xml.parsers import expat  # nosec B406 - DTD subsets and external resources are rejected below.
+# ElementTree only builds nodes. Expat rejects DTD subsets and external resources below.
+from xml.etree import ElementTree  # nosec B405
+from xml.parsers import expat  # nosec B406
 
 
 def parse_scan_xml(content: str) -> ElementTree.Element:

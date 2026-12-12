@@ -14,7 +14,7 @@ from email.utils import parsedate_to_datetime
 from http.client import HTTPException
 from pathlib import Path
 from time import sleep, time
-from typing import BinaryIO
+from typing import IO
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -167,7 +167,7 @@ class NoRedirect(HTTPRedirectHandler):
     """Keep advisory requests on their configured endpoints."""
 
     def redirect_request(
-        self, req: Request, fp: BinaryIO, code: int, msg: str, headers: Message, newurl: str
+        self, req: Request, fp: IO[bytes], code: int, msg: str, headers: Message, newurl: str
     ) -> None:
         # The API key is scoped to the configured NVD endpoint.
         return None
@@ -377,7 +377,7 @@ def _cvss(metrics: object) -> tuple[float | None, str | None]:
     for metric in _objects(metrics.get("cvssMetricV31")):
         data = metric.get("cvssData")
         score = data.get("baseScore") if isinstance(data, dict) else None
-        if type(score) not in {float, int} or not 0 <= score <= 10:
+        if not isinstance(score, (int, float)) or isinstance(score, bool) or not 0 <= score <= 10:
             continue
         source = metric.get("source")
         source = source if isinstance(source, str) else None

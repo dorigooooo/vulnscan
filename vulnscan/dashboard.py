@@ -105,7 +105,7 @@ def _read_report(root: Path, name: str) -> dict:
     document = json.loads(raw.decode("utf-8-sig"))
     report_snapshot(document, Path(name))
     if not isinstance(document.get("summary"), dict):
-        raise ValueError("Report summary is missing")
+        raise DiffError("Report summary is missing")
     for host in document["hosts"]:
         names = host.get("hostnames")
         host["hostnames"] = [name for name in names if isinstance(name, str)] if isinstance(names, list) else []

@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import csv
-from io import StringIO
 from dataclasses import replace
+from io import StringIO
 from ipaddress import ip_address
 from pathlib import Path
 

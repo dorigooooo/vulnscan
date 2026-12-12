@@ -16,6 +16,7 @@ dependencies = ["jinja2>=3.1.6", "rich>=13.7"]
 [project.optional-dependencies]
 dashboard = ["flask>=3.1"]
 test = ["pytest>=8.4", "flask>=3.1"]
+lint = ["ruff>=0.11", "mypy>=1.14"]
 
 [project.scripts]
 vulnscan = "vulnscan.cli:main"
@@ -25,3 +26,13 @@ include = ["vulnscan"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "FURB167", "TRY004"]
+
+[tool.mypy]
+python_version = "3.11"
+check_untyped_defs = true

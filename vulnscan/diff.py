@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from ipaddress import ip_address
@@ -122,7 +123,10 @@ def report_snapshot(report: object, path: Path) -> _Snapshot:
         if not isinstance(report, dict) or type(report.get("schema_version")) is not int or report["schema_version"] != 1:
             raise DiffError("expected a vulnscan JSON report with schema_version 1")
         generated_at = _report_time(report.get("generated_at"))
-        exposure = Exposure(report.get("exposure"))
+        reported_exposure = report.get("exposure")
+        if not isinstance(reported_exposure, str):
+            raise DiffError("exposure must be a string")
+        exposure = Exposure(reported_exposure)
         hosts, ports = _read_ports(_object_array(report.get("hosts"), "hosts"))
         findings = _read_findings(_object_array(report.get("findings"), "findings"))
         advisory_enabled = report.get("advisory_lookup_enabled")
@@ -264,6 +268,7 @@ def _transition_proof(
     if states != ["open"]:
         return None
 
+    identity_for: Callable[[dict], tuple[str | None, ...] | None]
     if rule_id in _HTTP_RULES:
         evidence_type = "http"
         identity_for = _http_identity
@@ -287,9 +292,12 @@ def _transition_proof(
 
 
 def _observations(snapshot: _Snapshot, endpoint: _Endpoint, kind: str) -> list[dict]:
-    records = [service.get(kind) for service in snapshot.ports[endpoint]]
-    if not all(isinstance(record, dict) for record in records):
-        return []
+    records: list[dict] = []
+    for service in snapshot.ports[endpoint]:
+        record = service.get(kind)
+        if not isinstance(record, dict):
+            return []
+        records.append(record)
     return records
 
 
@@ -321,7 +329,7 @@ def _http_negative(rule_id: str, http: dict) -> str | None:
     if rule_id == "http.missing-hsts":
         policy = headers.get("strict-transport-security", "")
         url = _http_identity(http)
-        if url and urlsplit(url[0]).scheme == "https" and re.match(r"^max-age\s*=\s*0*[1-9][0-9]*(?:\s*;|\s*$)", policy, re.I):
+        if url and urlsplit(url[0]).scheme == "https" and re.match(r"^max-age\s*=\s*0*[1-9][0-9]*(?:\s*;|\s*$)", policy, re.IGNORECASE):
             return "A complete response for the same HTTPS URL records an HSTS policy with positive max-age."
     elif rule_id == "http.missing-nosniff" and headers.get("x-content-type-options", "").casefold() == "nosniff":
         return "A complete response for the same URL records X-Content-Type-Options: nosniff."
@@ -329,7 +337,7 @@ def _http_negative(rule_id: str, http: dict) -> str | None:
         return "A complete response for the same URL records a Content-Security-Policy header."
     elif rule_id == "http.missing-frame-policy":
         policy = headers.get("content-security-policy", "").replace(",", ";")
-        framing = any(re.match(r"^frame-ancestors\s+\S", directive.strip(), re.I) for directive in policy.split(";"))
+        framing = any(re.match(r"^frame-ancestors\s+\S", directive.strip(), re.IGNORECASE) for directive in policy.split(";"))
         if framing or headers.get("x-frame-options", "").casefold() in {"deny", "sameorigin"}:
             return "A complete response for the same URL records a framing policy."
     return None

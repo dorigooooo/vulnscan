@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
-from xml.etree.ElementTree import Element  # nosec B405 - Element annotations only.
+
+# Element is used for annotations only.
+from xml.etree.ElementTree import Element  # nosec B405
 
 _TLS_VERSION = re.compile(r"TLSv?1(?:\.[0-3])?", re.IGNORECASE)
 _HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
@@ -27,7 +29,7 @@ def port_observations(port: Element, service: Element | None) -> dict[str, objec
         http.update(_http_headers(headers.get("output", "")))
     title_script = scripts.get("http-title")
     if title_script is not None:
-        title = title_script.findtext("elem[@key='title']") or title_script.get("output", "")
+        title = title_script.findtext("elem[@key='title']") or title_script.get("output") or ""
         title = title.strip()
         if title and not title.startswith(("Site doesn't have a title", "Did not follow redirect")):
             http["title"] = title
