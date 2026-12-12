@@ -23,6 +23,24 @@ def test_welcome_offline_plan_and_doctor(tmp_path, capsys, monkeypatch):
     assert "KEV cache: missing" in output and "NVD_API_KEY is optional" in output
 
 
+@pytest.mark.parametrize(("system", "install", "shell", "folder"), [
+    ("Windows", "winget install Insecure.Nmap", "PowerShell", "$env:TEMP"),
+    ("Darwin", "brew install nmap", "zsh", '"${TMPDIR:-/tmp}"'),
+    ("Linux", "sudo apt install nmap", "bash", '"${TMPDIR:-/tmp}"'),
+])
+def test_doctor_platform_install_shell_and_directory_hints(system, install, shell, folder, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(local.platform, "system", lambda: system)
+    monkeypatch.setattr(local.shutil, "which", Mock(return_value=None))
+    monkeypatch.delenv("NVD_API_KEY", raising=False)
+    file = tmp_path / "not-a-directory"
+    file.touch()
+    assert cli.main(["doctor", "--reports-dir", str(file)]) == 1
+    output = capsys.readouterr().out
+    assert install in output and shell in output and f"--reports-dir {folder}" in output
+    if system == "Linux":
+        assert "sudo dnf install nmap" in output
+
+
 def test_local_shortcuts_use_newest_xml_and_assessment_time(tmp_path, capsys, monkeypatch):
     scans = tmp_path / "scans"
     scans.mkdir()

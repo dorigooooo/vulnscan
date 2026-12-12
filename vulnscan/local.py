@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import platform
 import re
 import shutil
 import sqlite3
@@ -149,9 +150,24 @@ def local_action(command: str, argv: Sequence[str], *, debug: bool = False) -> l
 
 def _doctor(directory: Path) -> int:
     print(f"Python {sys.version.split()[0]}. Requires Python 3.11 or newer.")
+    system = platform.system()
+    report_hint = '"${TMPDIR:-/tmp}"'
+    if system == "Windows":
+        install = "On Windows, install with `winget install Insecure.Nmap`."
+        key_hint = 'PowerShell: `$env:NVD_API_KEY = "YOUR_KEY"`'
+        report_hint = "$env:TEMP"
+    elif system == "Darwin":
+        install = "On macOS, install with Homebrew using `brew install nmap`."
+        key_hint = 'zsh: `export NVD_API_KEY="YOUR_KEY"`'
+    elif system == "Linux":
+        install = "On Linux, use `sudo apt install nmap` on Debian/Ubuntu or `sudo dnf install nmap` on Fedora."
+        key_hint = 'bash: `export NVD_API_KEY="YOUR_KEY"`'
+    else:
+        install = "Install Nmap with your system's package manager if you need it."
+        key_hint = 'POSIX shell: `export NVD_API_KEY="YOUR_KEY"`'
     binary = shutil.which("nmap")
     if binary is None:
-        print("Nmap is optional for existing inventories. On Windows, install with `winget install Insecure.Nmap`.")
+        print(f"Nmap is optional for existing inventories. {install}")
     else:
         try:
             # PATH-resolved executable, fixed argument, and no shell.
@@ -164,14 +180,14 @@ def _doctor(directory: Path) -> int:
     if os.environ.get("NVD_API_KEY", "").strip():
         print("NVD_API_KEY is set.")
     else:
-        print('NVD_API_KEY is optional. Set it for this PowerShell session with `$env:NVD_API_KEY = "YOUR_KEY"`.')
+        print(f"NVD_API_KEY is optional. Set it for this shell session in {key_hint}.")
     try:
         directory.mkdir(parents=True, exist_ok=True)
         with TemporaryFile(dir=directory) as stream:
             stream.write(b"vulnscan doctor")
         print(f"Reports directory is writable: {directory}")
     except OSError as exc:
-        print(f"Cannot write to {directory}: {exc}. Try `vulnscan doctor --reports-dir $env:TEMP`.")
+        print(f"Cannot write to {directory}: {exc}. Try `vulnscan doctor --reports-dir {report_hint}`.")
         return 1
     try:
         print(f"KEV cache: {cache_status()}. A normal assessment with matched CVEs refreshes it when eligible.")
