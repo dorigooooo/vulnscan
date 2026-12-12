@@ -6,6 +6,7 @@ import json
 import os
 import re
 import sqlite3
+from collections import OrderedDict
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC
@@ -199,6 +200,7 @@ class NvdClient:
         self._tier = "keyed" if self._api_key else "public"
         self._spacing = 0.61 if self._api_key else 6.1
         self._opener = build_opener(NoRedirect())
+        self._memory: OrderedDict[str, tuple[float, list[dict]]] = OrderedDict()
         with closing(sqlite3.connect(self._cache_path)) as db, db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS nvd_cache (
@@ -206,6 +208,11 @@ class NvdClient:
                 );
                 CREATE TABLE IF NOT EXISTS nvd_rate (
                     tier TEXT PRIMARY KEY, next_request REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS nvd_pages (
+                    cpe_name TEXT NOT NULL, start_index INTEGER NOT NULL,
+                    expires_at REAL NOT NULL, payload TEXT NOT NULL,
+                    PRIMARY KEY (cpe_name, start_index)
                 );
             """)
 
@@ -218,37 +225,79 @@ class NvdClient:
         records = self._cached_records(cpe_name)
         if records is None:
             records = self._fetch_records(cpe_name)
+            expires_at = time() + self._cache_ttl
             with closing(sqlite3.connect(self._cache_path)) as db, db:
                 db.execute(
                     "INSERT OR REPLACE INTO nvd_cache VALUES (?, ?, ?)",
-                    (cpe_name, time() + self._cache_ttl, json.dumps(records)),
+                    (cpe_name, expires_at, json.dumps(records)),
                 )
+                db.execute("DELETE FROM nvd_pages WHERE cpe_name = ?", (cpe_name,))
+            self._remember(cpe_name, expires_at, records)
         return AdvisoryLookup(product, tuple(_advisory(record, cpe_name, product) for record in records))
 
     def _cached_records(self, cpe_name: str) -> list[dict] | None:
+        now = time()
+        entry = self._memory.get(cpe_name)
+        if entry is not None and entry[0] > now:
+            self._memory.move_to_end(cpe_name)
+            return entry[1]
         with closing(sqlite3.connect(self._cache_path)) as db, db:
             row = db.execute(
-                "SELECT payload FROM nvd_cache WHERE cpe_name = ? AND expires_at > ?",
-                (cpe_name, time()),
+                "SELECT expires_at, payload FROM nvd_cache WHERE cpe_name = ? AND expires_at > ?",
+                (cpe_name, now),
             ).fetchone()
         if row is None:
             return None
         try:
-            return _records(json.loads(row[0]))
+            records = _records(json.loads(row[1]))
         except (ValueError, NvdError):
             return None
+        self._remember(cpe_name, row[0], records)
+        return records
+
+    def _remember(self, cpe_name: str, expires_at: float, records: list[dict]) -> None:
+        self._memory[cpe_name] = (expires_at, records)
+        self._memory.move_to_end(cpe_name)
+        if len(self._memory) > 16:
+            self._memory.popitem(last=False)
 
     def _fetch_records(self, cpe_name: str) -> list[dict]:
         records: dict[str, dict] = {}
         start = 0
+        expected_total = None
+        use_checkpoint = True
+        with closing(sqlite3.connect(self._cache_path)) as db, db:
+            db.execute("DELETE FROM nvd_pages WHERE expires_at <= ?", (time(),))
         while True:
+            saved = None
+            if use_checkpoint:
+                with closing(sqlite3.connect(self._cache_path)) as db:
+                    saved = db.execute(
+                        "SELECT payload FROM nvd_pages WHERE cpe_name = ? AND start_index = ? AND expires_at > ?",
+                        (cpe_name, start, time()),
+                    ).fetchone()
+                use_checkpoint = saved is not None
             query = urlencode({"cpeName": cpe_name, "startIndex": start, "resultsPerPage": 200})
-            page = self._get_page(f"{_API_URL}?{query}&isVulnerable&noRejected")
+            page = json.loads(saved[0]) if saved else self._get_page(f"{_API_URL}?{query}&isVulnerable&noRejected")
             rows = _records(page.get("vulnerabilities"))
             total = page.get("totalResults")
             offset = page.get("startIndex")
             if type(total) is not int or type(offset) is not int or offset != start or total < start + len(rows):
                 raise NvdError("NVD returned invalid pagination metadata")
+            if expected_total is not None and total != expected_total:
+                with closing(sqlite3.connect(self._cache_path)) as db, db:
+                    db.execute("DELETE FROM nvd_pages WHERE cpe_name = ?", (cpe_name,))
+                raise NvdError("NVD result count changed between pages. Retry the lookup from the first page.")
+            expected_total = total
+            if not rows and start < total:
+                raise NvdError("NVD returned an empty page before the end of the results")
+            if not saved and start + len(rows) < total:
+                with closing(sqlite3.connect(self._cache_path)) as db, db:
+                    db.execute("DELETE FROM nvd_pages WHERE cpe_name = ? AND start_index >= ?", (cpe_name, start))
+                    db.execute(
+                        "INSERT INTO nvd_pages VALUES (?, ?, ?, ?)",
+                        (cpe_name, start, time() + self._cache_ttl, json.dumps(page)),
+                    )
             for row in rows:
                 cve = row["cve"]
                 if cve.get("vulnStatus") != "Rejected":
@@ -256,8 +305,6 @@ class NvdClient:
             start += len(rows)
             if start >= total:
                 return list(records.values())
-            if not rows:
-                raise NvdError("NVD returned an empty page before the end of the results")
 
     def _get_page(self, url: str) -> dict:
         headers = {"Accept": "application/json"}

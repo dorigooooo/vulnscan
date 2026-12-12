@@ -213,10 +213,23 @@ def test_retries_403_429_503_with_backoff_and_retry_after(monkeypatch, tmp_path,
     assert [later - earlier for earlier, later in zip(sent_at, sent_at[1:])] == [1, 10, 4]
 
 
-def test_partial_failure_is_not_cached(tmp_path, mocked_nvd, clock):
-    mocked_nvd.side_effect = [page(advisory(), total=2), http_error(503), page(advisory())]
-    client = vulndb.NvdClient(tmp_path / "cache.sqlite3", max_retries=0)
+def test_partial_failure_resumes_without_returning_incomplete_results(tmp_path, mocked_nvd, clock):
+    mocked_nvd.side_effect = [
+        page(advisory(), total=2), http_error(503), page(advisory("CVE-2099-1001"), start=1, total=2),
+    ]
+    cache = tmp_path / "cache.sqlite3"
+    client = vulndb.NvdClient(cache, max_retries=0)
     with pytest.raises(vulndb.NvdError, match="HTTP 503"):
         client.lookup(SERVICE)
-    assert client.lookup(SERVICE).advisories
+    assert len(vulndb.NvdClient(cache).lookup(SERVICE).advisories) == 2
+    assert mocked_nvd.call_count == 3
+
+
+def test_expired_checkpoint_restarts_at_page_zero(tmp_path, mocked_nvd, clock):
+    mocked_nvd.side_effect = [page(advisory(), total=2), http_error(503), page()]
+    cache = tmp_path / "cache.sqlite3"
+    with pytest.raises(vulndb.NvdError):
+        vulndb.NvdClient(cache, cache_ttl=20, max_retries=0).lookup(SERVICE)
+    clock(30)
+    assert vulndb.NvdClient(cache, cache_ttl=20).lookup(SERVICE).advisories == ()
     assert mocked_nvd.call_count == 3
