@@ -243,7 +243,9 @@ def _terminal_table(rows: list[_TerminalRow], console_width: int) -> Table:
     status_width = max(len("Status"), *(len(row.status) for row in rows))
     severity_width = len("Severity")
     risk_width = max(len("Risk / status"), *(len(row.severity) + 1 + len(row.status) for row in rows))
-    ip_width = _IP_WIDTH
+    longest_ip = max(len(row.ip) for row in rows)
+    min_ip_width = min(_IP_WIDTH, longest_ip)
+    ip_width = min_ip_width
     port_width = max(_PORT_WIDTH, *(len(row.compact_ports) for row in rows))
 
     # Prefer the detailed columns when they leave room for the product. Narrow
@@ -256,14 +258,14 @@ def _terminal_table(rows: list[_TerminalRow], console_width: int) -> Table:
             break
 
     spare = max(0, product_width - _PRODUCT_WIDTH)
-    extra_ip = min(spare, max(0, max(len(row.ip) for row in rows) - ip_width))
+    extra_ip = min(spare, longest_ip - ip_width)
     ip_width += extra_ip
     extra_ports = min(spare - extra_ip, max(0, max(len(row.ports) for row in rows) - port_width))
     port_width += extra_ports
     product_width -= extra_ip + extra_ports
 
     table = Table(box=None, expand=True, collapse_padding=True, pad_edge=False)
-    table.add_column("IP", width=ip_width, min_width=_IP_WIDTH, no_wrap=True)
+    table.add_column("IP", width=ip_width, min_width=min_ip_width, no_wrap=True)
     table.add_column("Port", width=port_width, min_width=_PORT_WIDTH, no_wrap=True)
     if product_width < len("Product"):
         # Unusually long identifiers may need a detail line on narrow displays.

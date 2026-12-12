@@ -175,10 +175,15 @@ def test_real_world_grouped_rows_stay_on_one_line_at_70_columns(tmp_path, monkey
                       None, (), "Verify product", review_reason="Missing version", product="nginx")
         for port in (80, 443, 631)
     )
+    findings.append(ReportFinding(
+        ip_address("10.0.0.244"), 443, "tcp", "http.missing-hsts", "HSTS missing",
+        Severity.LOW, (), "Set HSTS", product="nginx",
+    ))
     print_summary(files, findings, exposure=Exposure.INTERNAL)
     table = capsys.readouterr().out.split("Top findings\n", 1)[1].split("Reports\n", 1)[0]
-    header, dnsmasq, nginx = table.splitlines()
+    header, dnsmasq, hsts, nginx = table.splitlines()
     assert len(header) == Console().width
     assert all(value in dnsmasq for value in ("10.0.0.1", "tcp/53", "dnsmasq 2.83", "6 CVEs", "High Confirmed"))
+    assert "http.missing-hsts" in hsts
     assert all(value in nginx for value in ("10.0.0.244", "tcp/80 +2", "nginx", "Identity review", "Unrated Review"))
     assert "advisory.identity-review" not in table
