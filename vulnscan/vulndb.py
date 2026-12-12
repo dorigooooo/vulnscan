@@ -94,10 +94,11 @@ def match_product(service: ServiceEvidence) -> ProductMatch:
     application_cpes = [cpe for cpe in identity.cpes if not cpe.lower().startswith(non_application_prefixes)]
     if application_cpes:
         parsed = {_cpe_parts(cpe) for cpe in application_cpes}
-        if None in parsed or len(parsed) != 1:
+        if len(parsed) != 1:
             return ProductMatch(None, "Imported CPEs are ambiguous or use unsupported encoding.")
         parts, = parsed
-        assert parts is not None
+        if parts is None:
+            return ProductMatch(None, "The imported CPE uses unsupported encoding.")
         if parts[0] != "a" or any(part in {"*", "-"} for part in parts[1:4]):
             return ProductMatch(None, "The imported application CPE lacks a specific product or version.")
         if version and version != parts[3]:
@@ -159,7 +160,9 @@ def cvss_severity(score: float) -> Severity:
     return Severity.LOW if score > 0 else Severity.INFO
 
 
-class _NoRedirect(HTTPRedirectHandler):
+class NoRedirect(HTTPRedirectHandler):
+    """Keep advisory requests on their configured endpoints."""
+
     def redirect_request(
         self, req: Request, fp: BinaryIO, code: int, msg: str, headers: Message, newurl: str
     ) -> None:
@@ -192,7 +195,7 @@ class NvdClient:
         self._api_key = os.environ.get("NVD_API_KEY", "").strip()
         self._tier = "keyed" if self._api_key else "public"
         self._spacing = 0.61 if self._api_key else 6.1
-        self._opener = build_opener(_NoRedirect())
+        self._opener = build_opener(NoRedirect())
         with closing(sqlite3.connect(self._cache_path)) as db, db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS nvd_cache (

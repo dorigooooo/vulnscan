@@ -13,16 +13,17 @@ from http.client import HTTPException
 from pathlib import Path
 from time import time
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import Request, build_opener
 
 from .services import Severity
-from .vulndb import CveMatch
+from .vulndb import CveMatch, NoRedirect
 
 KEV_CATALOG_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 ACTIVELY_EXPLOITED = "ACTIVELY EXPLOITED"
 _REFRESH_SECONDS = 24 * 60 * 60
 _MAX_CATALOG_BYTES = 16 * 1024 * 1024
 _CVE_ID = re.compile(r"CVE-[0-9]{4}-[0-9]{4,19}")
+open_catalog = build_opener(NoRedirect()).open
 
 
 class KevError(RuntimeError):
@@ -124,7 +125,7 @@ def _read_cached(fetched_at: float | None, payload: bytes | None) -> KevCatalog 
 def _download_catalog(timeout: float) -> bytes:
     request = Request(KEV_CATALOG_URL, headers={"Accept": "application/json", "User-Agent": "vulnscan"})
     try:
-        with urlopen(request, timeout=timeout) as response:
+        with open_catalog(request, timeout=timeout) as response:
             payload = response.read(_MAX_CATALOG_BYTES + 1)
     except HTTPError as exc:
         exc.close()

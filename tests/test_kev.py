@@ -20,7 +20,7 @@ SECOND_CVE = "CVE-2099-2000"
 @pytest.fixture(autouse=True)
 def cisa_download(monkeypatch):
     download = Mock(side_effect=AssertionError("No CISA download was expected"))
-    monkeypatch.setattr(kev, "urlopen", download)
+    monkeypatch.setattr(kev, "open_catalog", download)
     return download
 
 

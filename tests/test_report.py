@@ -157,7 +157,7 @@ def test_cli_runs_local_nvd_and_kev_checks_with_mocked_network(tmp_path, monkeyp
     kev_result = {"catalogVersion": "2099.01.01", "dateReleased": "2099-01-01T12:00:00Z", "count": 1,
                   "vulnerabilities": [{"cveID": TEST_CVE}]}
     cisa_open = Mock(side_effect=[BytesIO(json.dumps(kev_result).encode())] if kev_online else [URLError("offline")])
-    monkeypatch.setattr(kev, "urlopen", cisa_open)
+    monkeypatch.setattr(kev, "open_catalog", cisa_open)
     monkeypatch.setattr(cli, "load_kev", lambda: kev.load_kev(tmp_path / "kev.sqlite3"))
 
     assert cli.main([str(inventory), "--exposure", "external", "--json-stdout"]) == 0

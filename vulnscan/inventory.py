@@ -17,10 +17,11 @@ from ipaddress import ip_address
 from math import isfinite
 from pathlib import Path
 from typing import Literal, TypeAlias, cast
-from xml.etree import ElementTree
+from xml.etree.ElementTree import Element  # nosec B405 - Element annotation only.
 
 from .nmap_evidence import port_observations
 from .targets import Address, TargetScope
+from .xml_input import parse_scan_xml
 
 HostStatus: TypeAlias = Literal["up", "down", "unknown", "skipped"]
 Transport: TypeAlias = Literal["tcp", "udp", "sctp"]
@@ -135,7 +136,7 @@ def load_inventory(path: str | Path) -> Inventory:
     try:
         records = _json_records(content) if suffix == ".json" else _nmap_records(content)
         return _import_records(source, records)
-    except (ValueError, ElementTree.ParseError, RecursionError) as exc:
+    except (ValueError, RecursionError) as exc:
         raise InventoryError(f"{source}: invalid inventory document: {exc}") from exc
 
 
@@ -152,10 +153,7 @@ def _finite_float(value: str) -> float:
 
 
 def _nmap_records(content: str) -> Iterator[object]:
-    # Nmap may emit a plain <!DOCTYPE nmaprun>. Its output needs no entities.
-    if "<!ENTITY" in content:
-        raise InventoryError("XML entity declarations are unsupported")
-    root = ElementTree.fromstring(content)
+    root = parse_scan_xml(content)
     if root.tag != "nmaprun":
         raise InventoryError("expected an nmaprun root element")
     for host in root.findall("host"):
@@ -175,7 +173,7 @@ def _nmap_records(content: str) -> Iterator[object]:
         }
 
 
-def _nmap_service(port: ElementTree.Element) -> dict[str, object]:
+def _nmap_service(port: Element) -> dict[str, object]:
     state = port.find("state")
     record: dict[str, object] = {
         "port": _xml_integer(port.get("portid"), max_digits=5),
