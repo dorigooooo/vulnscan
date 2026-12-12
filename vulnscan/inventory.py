@@ -12,12 +12,13 @@ from __future__ import annotations
 import json
 import re
 import shlex
+from codecs import iterdecode
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from ipaddress import ip_address
 from math import isfinite
 from pathlib import Path
-from typing import Literal, TypeAlias, cast
+from typing import BinaryIO, Literal, TypeAlias, cast
 
 # Element is used for annotations only.
 from xml.etree.ElementTree import Element  # nosec B405
@@ -129,6 +130,11 @@ def load_inventory(path: str | Path) -> Inventory:
         raise InventoryError(f"{source}: expected a .json or .xml inventory file")
     try:
         with source.open("rb") as stream:
+            if suffix == ".xml":
+                attributes: dict[str, str] = {}
+                xml_hosts = parse_scan_xml(iterdecode(_bounded_chunks(stream), "utf-8-sig"), attributes.update)
+                inventory = _import_records(source, (_nmap_record(host) for host in xml_hosts))
+                return replace(inventory, nmap_options=_nmap_options(attributes))
             data = stream.read(_MAX_INPUT_BYTES + 1)
         if len(data) > _MAX_INPUT_BYTES:
             raise InventoryError(f"{source}: inventory files are limited to 64 MiB")
@@ -136,13 +142,21 @@ def load_inventory(path: str | Path) -> Inventory:
     except (OSError, UnicodeError) as exc:
         raise InventoryError(f"{source}: cannot read inventory: {exc}") from exc
 
-    try:
-        if suffix == ".json":
-            return _import_records(source, _json_records(content))
-        root = parse_scan_xml(content)
-        return replace(_import_records(source, _nmap_records(root)), nmap_options=_nmap_options(root))
     except (ValueError, RecursionError) as exc:
         raise InventoryError(f"{source}: invalid inventory document: {exc}") from exc
+    try:
+        return _import_records(source, _json_records(content))
+    except (ValueError, RecursionError) as exc:
+        raise InventoryError(f"{source}: invalid inventory document: {exc}") from exc
+
+
+def _bounded_chunks(stream: BinaryIO) -> Iterator[bytes]:
+    total = 0
+    while chunk := stream.read(64 * 1024):
+        total += len(chunk)
+        if total > _MAX_INPUT_BYTES:
+            raise InventoryError("inventory files are limited to 64 MiB")
+        yield chunk
 
 
 def _json_records(content: str) -> Iterable[object]:
@@ -157,30 +171,26 @@ def _finite_float(value: str) -> float:
     return parsed
 
 
-def _nmap_records(root: Element) -> Iterator[object]:
-    if root.tag != "nmaprun":
-        raise InventoryError("expected an nmaprun root element")
-    for host in root.findall("host"):
-        status = host.find("status")
-        mac = host.find("address[@addrtype='mac']")
-        address = next(
-            (node.get("addr") for node in host.findall("address")
-             if node.get("addrtype") in {"ipv4", "ipv6"}),
-            None,
-        )
-        yield {
-            "ip": address,
-            "status": status.get("state", "unknown") if status is not None else "unknown",
-            "hostnames": [node.get("name") for node in host.findall("hostnames/hostname")],
-            "services": [_nmap_service(port) for port in host.findall("ports/port")],
-            "device": recorded_device(mac.get("addr"), mac.get("vendor")) if mac is not None else None,
-        }
+def _nmap_record(host: Element) -> dict:
+    status = host.find("status")
+    mac = host.find("address[@addrtype='mac']")
+    address = next(
+        (node.get("addr") for node in host.findall("address") if node.get("addrtype") in {"ipv4", "ipv6"}),
+        None,
+    )
+    return {
+        "ip": address,
+        "status": status.get("state", "unknown") if status is not None else "unknown",
+        "hostnames": [node.get("name") for node in host.findall("hostnames/hostname")],
+        "services": [_nmap_service(port) for port in host.findall("ports/port")],
+        "device": recorded_device(mac.get("addr"), mac.get("vendor")) if mac is not None else None,
+    }
 
 
-def _nmap_options(root: Element) -> tuple[str, ...]:
+def _nmap_options(attributes: Mapping[str, str]) -> tuple[str, ...]:
     """Keep coverage-relevant options and omit raw arguments and credentials."""
     try:
-        tokens = shlex.split(root.get("args", ""))
+        tokens = shlex.split(attributes.get("args", ""))
     except ValueError:
         tokens = []
     options = {token for token in tokens if token in _NMAP_FLAGS}

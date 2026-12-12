@@ -3,8 +3,22 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
+import pytest
+
 from vulnscan.inventory import InventoryError, load_inventory
 from vulnscan.targets import parse_scope
+from vulnscan.xml_input import parse_scan_xml
+
+
+def test_xml_yields_hosts_incrementally_and_validates_the_document_end():
+    parts = iter(('<nmaprun args="example"><host id="first"/>', '<host id="second"/>', '<broken'))
+    root = {}
+    hosts = parse_scan_xml(parts, root.update)
+    assert next(hosts).get("id") == "first"
+    assert root == {"args": "example"}
+    assert next(hosts).get("id") == "second"
+    with pytest.raises(ValueError, match="Malformed scan XML"):
+        next(hosts)
 
 
 class InventorySmokeTests(TestCase):
