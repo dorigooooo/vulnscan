@@ -523,19 +523,22 @@ def _reserve_report_files(directory: Path, instant: datetime, label: str) -> Ite
     while True:
         stem = base if number == 1 else f"{base}-{number}"
         paths = ReportFiles(directory / f"{stem}.json", directory / f"{stem}.csv", directory / f"{stem}.html", label)
+        destinations = (paths.json, paths.csv, paths.html)
+        if any(path.exists() or path.is_symlink() for path in destinations):
+            number += 1
+            continue
         claim = directory / f".{stem}.lock"
         try:
-            with claim.open("x"):
-                pass
+            claim.mkdir()
         except FileExistsError:
             number += 1
             continue
         try:
-            if not any(path.exists() or path.is_symlink() for path in (paths.json, paths.csv, paths.html)):
+            if not any(path.exists() or path.is_symlink() for path in destinations):
                 yield paths
                 return
         finally:
-            claim.unlink()
+            claim.rmdir()
         number += 1
 
 
