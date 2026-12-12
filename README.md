@@ -15,6 +15,14 @@ To run from the source checkout, use `python -m vulnscan.cli assets.json`. The C
 
 The CLI checks imported service and TLS evidence, queries NVD for versioned product matches, and cross-checks CVEs against CISA KEV. Use `--no-advisories` to run local checks without advisory lookups. `--exposure` defaults to `internal`. Choose `external` for evidence collected from an external vantage point. The CLI then rates database, RDP, and VNC listeners High and records the assessment context on each finding.
 
+## Compare assessments
+
+Run `vulnscan --diff old.json new.json` with two generated JSON reports from the same collection vantage point. The comparison prints JSON with verified open/closed transitions, new and resolved findings, changes to existing findings, and changes in coverage.
+
+An explicitly closed port verifies that the endpoint exposure was resolved. For endpoints still recorded open, supported HTTP and TLS rules require positive evidence of resolution. Missing, conflicting, and filtered observations go under `coverage_changes`. A CVE disappearing from a report does not establish that the package was patched.
+
+HTTP comparisons need the same recorded `http.url` and `http.method` when a method is recorded. For TLS, include `tls.server_name` when the collector used SNI and `tls.rejected_protocols` when a deprecated version was explicitly tested and rejected.
+
 ## Inventory input
 
 JSON uses a `hosts` array. Each host has an `ip` and may include `status`, `hostnames`, and `services`. Each service supplies a `port` and its recorded `state`. Optional identification fields include `name`, `product`, `version`, `protocol`, `identification_method`, and `cpes`. TCP is the default transport.

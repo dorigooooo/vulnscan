@@ -78,13 +78,13 @@ def tls_findings(
 def _observations(
     tls: Mapping[str, object], evaluation_time: datetime
 ) -> Iterator[tuple[ConfigurationRule, tuple[str, ...]]]:
-    supported = _recorded_legacy_protocols(tls.get("protocols"))
+    supported = recorded_legacy_protocols(tls.get("protocols"))
     for protocol, rule in _LEGACY_PROTOCOLS.items():
         if protocol in supported:
             yield rule, (f"Recorded supported protocol: {protocol}",)
 
     certificate = _certificate_identity(tls)
-    expiry = _expiry(tls.get("expires_at"))
+    expiry = certificate_expiry(tls.get("expires_at"))
     if expiry is not None and evaluation_time > expiry:
         yield _EXPIRED, (
             f"Recorded certificate expiry: {expiry.isoformat()}",
@@ -95,7 +95,8 @@ def _observations(
         yield _SELF_SIGNED, ("Imported evidence marks the server certificate as self-signed.", *certificate)
 
 
-def _recorded_legacy_protocols(value: object) -> set[str]:
+def recorded_legacy_protocols(value: object) -> set[str]:
+    """Read recognized TLS 1.0 and 1.1 labels from an observation list."""
     supported: set[str] = set()
     if isinstance(value, (list, tuple)):
         for item in value:
@@ -106,7 +107,8 @@ def _recorded_legacy_protocols(value: object) -> set[str]:
     return supported
 
 
-def _expiry(value: object) -> datetime | None:
+def certificate_expiry(value: object) -> datetime | None:
+    """Parse an explicit timezone-aware expiry timestamp and normalize it to UTC."""
     if not isinstance(value, str):
         return None
     try:

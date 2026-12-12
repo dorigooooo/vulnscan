@@ -288,7 +288,7 @@ def _http_observations(
     if scheme == "http" and http.get("admin_panel") is True:
         yield _HTTP_ADMIN, "Imported evidence records an administration interface served over HTTP."
 
-    headers = _complete_headers(http)
+    headers = recorded_http_headers(http)
     if headers is None:
         return
     if scheme == "https" and "strict-transport-security" not in headers:
@@ -310,7 +310,8 @@ def _http_observations(
         yield _FRAME_POLICY, "The recorded HTML response had no X-Frame-Options or frame-ancestors directive."
 
 
-def _complete_headers(http: Mapping[str, object]) -> dict[str, str] | None:
+def recorded_http_headers(http: Mapping[str, object]) -> dict[str, str] | None:
+    """Return normalized headers when evidence explicitly records a complete response."""
     headers = http.get("headers")
     if http.get("headers_complete") is not True or not isinstance(headers, Mapping):
         return None

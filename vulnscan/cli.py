@@ -9,6 +9,7 @@ import sys
 from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 
+from .diff import DiffError, compare_reports
 from .inventory import HostEvidence, Inventory, InventoryError, ServiceEvidence, load_inventory
 from .kev import KevCatalog, KevError, load_kev
 from .report import ReportFinding, identity_evidence, write_reports
@@ -20,19 +21,31 @@ from .vulndb import CveMatch, NvdClient, NvdError, match_product
 def main(argv: Sequence[str] | None = None) -> int:
     """Assess an imported inventory and write JSON, CSV, and HTML reports."""
     parser = argparse.ArgumentParser(prog="vulnscan", description=__doc__)
-    parser.add_argument("inventory", help="Local JSON or Nmap XML inventory file")
+    parser.add_argument("inventory", nargs="?", help="Local JSON or Nmap XML inventory file")
+    parser.add_argument("--diff", nargs=2, metavar=("OLD_JSON", "NEW_JSON"), help="Compare two saved reports")
     parser.add_argument(
         "--exposure",
         type=Exposure,
         choices=tuple(Exposure),
-        default=Exposure.INTERNAL,
         help="Assessment context (default: internal)",
     )
-    parser.add_argument("--output", default="reports", help="Report directory (default: reports)")
+    parser.add_argument("--output", help="Report directory (default: reports)")
     parser.add_argument(
         "--no-advisories", action="store_true", help="Run local configuration and TLS checks only"
     )
     args = parser.parse_args(argv)
+    if args.diff is not None:
+        if args.inventory is not None or args.exposure is not None or args.output is not None or args.no_advisories:
+            parser.error("--diff takes two report paths and cannot be combined with inventory assessment options")
+        try:
+            changes = compare_reports(*args.diff)
+        except DiffError as exc:
+            parser.error(str(exc))
+        print(json.dumps(changes, indent=2))
+        return 0
+    if args.inventory is None:
+        parser.error("supply an inventory file or --diff OLD_JSON NEW_JSON")
+    exposure = args.exposure if args.exposure is not None else Exposure.INTERNAL
     try:
         inventory = load_inventory(args.inventory)
     except InventoryError as exc:
@@ -43,14 +56,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         ReportFinding.from_configuration(finding)
         for host in inventory.hosts
         for finding in (
-            *configuration_findings(host, exposure=args.exposure),
-            *tls_findings(host, exposure=args.exposure, as_of=assessment_time),
+            *configuration_findings(host, exposure=exposure),
+            *tls_findings(host, exposure=exposure, as_of=assessment_time),
         )
     ]
     warnings: list[str] = []
     catalog = None
     if not args.no_advisories:
-        advisory_findings, catalog = _advisories(inventory, args.exposure, warnings)
+        advisory_findings, catalog = _advisories(inventory, exposure, warnings)
         findings.extend(advisory_findings)
 
     for warning in (*inventory.warnings, *warnings):
@@ -59,8 +72,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         files = write_reports(
             inventory,
             findings,
-            exposure=args.exposure,
-            output_dir=args.output,
+            exposure=exposure,
+            output_dir=args.output if args.output is not None else "reports",
             generated_at=assessment_time,
             advisory_lookup_enabled=not args.no_advisories,
             kev_catalog=catalog,
@@ -69,7 +82,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (OSError, ValueError) as exc:
         parser.error(f"Could not write reports: {exc}")
     print(json.dumps({
-        "exposure": args.exposure,
+        "exposure": exposure,
         "findings": [finding.as_dict() for finding in findings],
         "reports": {"json": str(files.json), "csv": str(files.csv), "html": str(files.html)},
     }, indent=2))
