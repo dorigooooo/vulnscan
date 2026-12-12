@@ -6,7 +6,7 @@ PAGE = """<!doctype html>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ {'index':'Saved reports', 'overview':'Overview', 'hosts':'Hosts', 'host':'Host details',
              'find':'Findings', 'finding':'Finding details', 'compare':'Compare', 'triage':'Triage',
-             'health':'Run health', 'missing':'Page unavailable'}[page] }}{% if report_label %} · {{ report_label }}{% endif %} · vulnscan</title>
+             'health':'Run health', 'start':'Start here', 'missing':'Page unavailable'}[page] }}{% if report_label %} · {{ report_label }}{% endif %} · vulnscan</title>
   <link rel="stylesheet" href="{{ url_for('assets', asset='theme.css') }}">
   <link rel="icon" href="{{ url_for('assets', asset='favicon.svg') }}" type="image/svg+xml">
   <script src="{{ url_for('assets', asset='dashboard.js') }}" defer></script>
@@ -17,6 +17,7 @@ PAGE = """<!doctype html>
 <div class="shell">
 <aside class="sidebar"><nav aria-label="Report navigation">
   <a class="brand" href="{{ url_for('index') }}"><strong>vulnscan</strong></a>
+  <a href="{{ url_for('start') }}"{% if page == 'start' %} aria-current="page"{% endif %}>Start here</a>
   {% if selected %}{% for route, label in [('overview','Overview'),('host_list','Hosts'),('find','Findings')] %}
   <a href="{{ url_for(route, name=selected) }}"{% if request.endpoint == route %} aria-current="page"{% endif %}>{{ label }}</a>
   {% endfor %}{% endif %}
@@ -102,7 +103,14 @@ PAGE = """<!doctype html>
   </tr>{% else %}<tr><td colspan="5">No findings match this view.</td></tr>{% endfor %}
   </tbody></table></div>{{ pagination() }}
 {% endmacro %}
-{% if page == 'index' %}
+{% if page == 'start' %}
+  <h1>Start here</h1>
+  <ol>
+    <li><h2>Collect an Nmap XML export</h2><p>Use Nmap separately on systems you own or have written permission to assess. Save the XML export as <code>scan.xml</code>.</p></li>
+    <li><h2>Import with vulnscan</h2><p>From the project folder, run <code>vulnscan analyze scan.xml</code>. The default report folder is <code>reports</code>.</p></li>
+    <li><h2>View the results</h2><p>Open <a href="{{ url_for('index') }}">saved reports</a> after the assessment completes, or open the HTML path printed in your terminal.</p></li>
+  </ol>
+{% elif page == 'index' %}
   <h1>Saved reports</h1>
   {% if reports %}<section class="table"><table><thead><tr><th>Report</th><th>Scope</th><th>Hosts</th><th>Severity counts</th></tr></thead><tbody>
   {% for item in report_rows %}<tr data-row><td><a href="{{ url_for('overview', name=item.name) }}" title="{{ item.name }}">{{ item.label }}</a></td>

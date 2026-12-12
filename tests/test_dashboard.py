@@ -1,9 +1,12 @@
 from datetime import UTC, datetime
 from ipaddress import ip_address
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
+from vulnscan import dashboard
 from vulnscan.cli import main
 from vulnscan.dashboard import create_app
 from vulnscan.inventory import DeviceEvidence, HostEvidence, Inventory, ServiceEvidence
@@ -66,14 +69,61 @@ def test_dashboard_rejects_paths_outside_configured_directory(tmp_path):
 
 def test_serve_requires_explicit_remote_opt_in(tmp_path, monkeypatch, capsys):
     calls = []
-    from flask import Flask
-
-    monkeypatch.setattr(Flask, "run", lambda self, **kwargs: calls.append(kwargs))
+    monkeypatch.setattr(dashboard, "run_dashboard", lambda app, address, port, **kwargs:
+                        calls.append((str(address), port, kwargs["open_browser"])))
     with pytest.raises(SystemExit, match="2"):
         main(["serve", "--host", "0.0.0.0", "--reports-dir", str(tmp_path)])
     assert not calls and "--allow-remote" in capsys.readouterr().err
     assert main(["serve", "--reports-dir", str(tmp_path)]) == 0
-    assert calls == [{"host": "127.0.0.1", "port": 5000, "debug": False, "use_reloader": False}]
+    assert main(["serve", "--reports-dir", str(tmp_path), "--no-browser"]) == 0
+    assert calls == [("127.0.0.1", 5000, True), ("127.0.0.1", 5000, False)]
+
+
+@pytest.mark.parametrize("use_waitress", [True, False])
+def test_dashboard_opens_browser_only_after_the_selected_server_binds(tmp_path, monkeypatch, use_waitress):
+    app = create_app(tmp_path)
+    events = []
+
+    def bind(*args, **kwargs):
+        events.append(("bind", args, kwargs))
+        return SimpleNamespace(run=serve, close=close, serve_forever=serve, server_close=close)
+
+    def serve():
+        events.append("run")
+
+    def close():
+        events.append("close")
+
+    def load(name):
+        assert name == "waitress"
+        if use_waitress:
+            return SimpleNamespace(create_server=bind)
+        raise ModuleNotFoundError(name=name)
+
+    def launch(*, target, args, daemon):
+        assert daemon
+        return SimpleNamespace(start=lambda: target(*args))
+
+    monkeypatch.setattr(dashboard, "import_module", load)
+    monkeypatch.setattr(dashboard, "make_server", Mock(side_effect=AssertionError("Fallback used")) if use_waitress else bind)
+    monkeypatch.setattr(dashboard, "Thread", launch)
+    monkeypatch.setattr(dashboard.webbrowser, "open", lambda url: events.append(("browser", url)) or True)
+    dashboard.run_dashboard(app, ip_address("::1"), 5001, open_browser=True)
+    expected = ("bind", (app,), {"host": "::1", "port": 5001}) if use_waitress else (
+        "bind", ("::1", 5001, app), {"threaded": True},
+    )
+    assert events == [expected, ("browser", "http://[::1]:5001/"), "run", "close"]
+
+
+def test_start_here_is_the_empty_home_page(tmp_path):
+    client = create_app(tmp_path).test_client()
+    empty = client.get("/")
+    assert "Start here" in empty.text
+    assert "Collect an Nmap XML export" in empty.text and "vulnscan analyze scan.xml" in empty.text
+    assert "View the results" in empty.text
+    _assessment(tmp_path, 1)
+    assert "<h1>Saved reports</h1>" in client.get("/").text
+    assert "<h1>Start here</h1>" in client.get("/start").text
 
 
 def test_dashboard_pages_sort_paginate_and_use_local_assets(tmp_path):

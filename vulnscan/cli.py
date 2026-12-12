@@ -88,6 +88,7 @@ def _run(argv: Sequence[str] | None) -> int:
   vulnscan scan.xml --devices asset-export.csv
   vulnscan scan.xml --vantage "Lab management VLAN"
   vulnscan serve --reports-dir reports
+  vulnscan serve --no-browser
   vulnscan --diff old.json new.json""",
     )
     parser.debug = debug
@@ -253,6 +254,7 @@ def _serve(argv: Sequence[str], *, debug: bool = False) -> int:
     parser.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=5000, help="TCP port (default: 5000)")
     parser.add_argument("--allow-remote", action="store_true", help="Allow an unauthenticated non-loopback bind")
+    parser.add_argument("--no-browser", action="store_true", help="Skip opening the dashboard in the default browser")
     args = parser.parse_args(argv)
     try:
         address = ip_address(args.host)
@@ -264,7 +266,7 @@ def _serve(argv: Sequence[str], *, debug: bool = False) -> int:
     if not address.is_loopback and not args.allow_remote:
         parser.error("A non-loopback bind requires --allow-remote")
     try:
-        from .dashboard import create_app
+        from .dashboard import create_app, run_dashboard
     except ModuleNotFoundError as exc:
         if exc.name != "flask":
             raise
@@ -272,7 +274,10 @@ def _serve(argv: Sequence[str], *, debug: bool = False) -> int:
     app = create_app(reports_dir, allow_remote=not address.is_loopback)
     if not address.is_loopback:
         print("Warning: the dashboard exposes saved reports without authentication.", file=sys.stderr)
-    app.run(host=str(address), port=args.port, debug=False, use_reloader=False)
+    try:
+        run_dashboard(app, address, args.port, open_browser=not args.no_browser)
+    except OSError as exc:
+        parser.error(f"Could not start the dashboard: {exc}. Try `vulnscan serve --port 5001`.")
     return 0
 
 

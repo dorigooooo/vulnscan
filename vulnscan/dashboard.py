@@ -6,13 +6,18 @@ import json
 import os
 import re
 import stat
+import sys
+import webbrowser
 from datetime import UTC, datetime
-from ipaddress import ip_address
+from importlib import import_module
+from ipaddress import IPv4Address, IPv6Address, ip_address
 from pathlib import Path
+from threading import Thread
 from urllib.parse import urlencode
 
 from flask import Flask, Response, abort, redirect, render_template, request, url_for
 from jinja2 import DictLoader
+from werkzeug.serving import make_server
 
 from .dashboard_template import PAGE
 from .diff import DiffError, compare_documents, report_snapshot
@@ -25,6 +30,43 @@ _MAX_REPORT_SIZE = 64 * 1024 * 1024
 _SEVERITIES = ("Critical", "High", "Medium", "Low", "Info", "Unrated")
 _ASSETS = {"theme.css": "text/css", "dashboard.js": "text/javascript", "favicon.svg": "image/svg+xml"}
 _PAGE_SIZE = 40
+
+
+def run_dashboard(app: Flask, address: IPv4Address | IPv6Address, port: int, *, open_browser: bool) -> None:
+    """Start the selected WSGI server and optionally open its bound URL."""
+    host = str(address)
+    browser_host = ("127.0.0.1" if address.version == 4 else "::1") if address.is_unspecified else host
+    authority = f"[{browser_host}]" if address.version == 6 else browser_host
+    url = f"http://{authority}:{port}/"
+    if address.is_loopback:
+        app.config["TRUSTED_HOSTS"] = [*app.config["TRUSTED_HOSTS"], authority]
+    try:
+        waitress = import_module("waitress")
+    except ModuleNotFoundError as exc:
+        if exc.name != "waitress":
+            raise
+        server = make_server(host, port, app, threaded=True)
+        run, close = server.serve_forever, server.server_close
+    else:
+        listener = waitress.create_server(app, host=host, port=port)
+        run, close = listener.run, listener.close
+
+    try:
+        print(f"Dashboard listening at {url}", flush=True)
+        if open_browser:
+            Thread(target=_open_browser, args=(url,), daemon=True).start()
+        run()
+    finally:
+        close()
+
+
+def _open_browser(url: str) -> None:
+    try:
+        if webbrowser.open(url):
+            return
+    except (OSError, webbrowser.Error):
+        pass
+    print(f"Could not open a browser. Open {url} manually.", file=sys.stderr)
 
 
 def create_app(reports_directory: str | Path, *, allow_remote: bool = False) -> Flask:
@@ -73,8 +115,14 @@ def create_app(reports_directory: str | Path, *, allow_remote: bool = False) -> 
     @app.get("/")
     def index() -> str:
         reports = _report_list(root, metadata)
+        if not reports:
+            return render_template("dashboard.html", page="start", reports=[])
         rows, paging = _paginate(reports)
         return render_template("dashboard.html", page="index", reports=reports, report_rows=rows, paging=paging)
+
+    @app.get("/start")
+    def start() -> str:
+        return render("start")
 
     @app.get("/select")
     def select():
