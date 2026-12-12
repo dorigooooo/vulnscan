@@ -12,7 +12,9 @@ def test_welcome_offline_plan_and_doctor(tmp_path, capsys, monkeypatch):
     assert cli.main([]) == 0
     assert "vulnscan analyze" in capsys.readouterr().out
     assert cli.main(["plan", "192.0.2.0/29", "--exclude", "192.0.2.0/30"]) == 0
-    assert "4 addresses in scope" in capsys.readouterr().out
+    plan = capsys.readouterr().out
+    assert "4 addresses in scope" in plan
+    assert 'vulnscan analyze --scope "192.0.2.4-192.0.2.7" --no-advisories' in plan
     monkeypatch.setattr(local.shutil, "which", Mock(return_value=None))
     monkeypatch.setattr(local, "cache_status", Mock(return_value="missing"))
     monkeypatch.delenv("NVD_API_KEY", raising=False)
@@ -39,8 +41,10 @@ def test_local_shortcuts_use_newest_xml_and_assessment_time(tmp_path, capsys, mo
     assert cli.main(["open", "--reports-dir", str(output)]) == 0
     open_browser.assert_called_once_with(Path(paths["html"]).as_uri())
     capsys.readouterr()
-    assert cli.main(["compare", "--reports-dir", str(output)]) == 0
-    assert json.loads(capsys.readouterr().out)["new_report"] == paths["json"]
+    assert cli.main(["compare", "--reports-dir", str(output), "--metrics"]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["new_report"] == paths["json"]
+    assert "Run health" in captured.err
 
 
 def test_debug_turns_on_explicit_error_traceback(tmp_path, capsys):

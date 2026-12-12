@@ -61,8 +61,10 @@ def main(argv: Sequence[str] | None = None) -> int:
   vulnscan doctor
   vulnscan plan 192.0.2.0/24
   vulnscan analyze
+  vulnscan analyze --scans-dir evidence
   vulnscan open
   vulnscan compare
+  vulnscan compare --metrics
   vulnscan triage "192.0.2.10|tcp|23|service.telnet" --accept --reason "Accepted for lab" --days 90
   vulnscan analyze --config vulnscan.toml
   vulnscan scan.xml
@@ -73,6 +75,7 @@ def main(argv: Sequence[str] | None = None) -> int:
   vulnscan assets.json --no-advisories
   vulnscan scan.xml --json-stdout
   vulnscan scan.xml --metrics
+  vulnscan analyze scan.xml --debug
   vulnscan scan.xml --triage-file local-triage.json
   vulnscan scan.xml --devices asset-export.csv
   vulnscan scan.xml --vantage "Lab management VLAN"
@@ -139,7 +142,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         defaults = load_settings(args.config)
     except ValueError as exc:
-        parser.error(str(exc))
+        parser.error(f"{exc} Check your import options with `vulnscan analyze --help`.")
     if analyze and args.inventory is None:
         try:
             args.inventory = str(newest_xml(Path(args.scans_dir or defaults.scans_dir)))
@@ -219,7 +222,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             metrics=metrics,
         )
     except (OSError, ValueError) as exc:
-        parser.error(f"Could not write reports: {exc}")
+        parser.error(f"Could not write reports: {exc}. Check write access with `vulnscan doctor`, "
+                     "or set a writable folder with `vulnscan analyze PATH_TO.xml --output OUTPUT_DIR`.")
     if args.json_stdout:
         print(json.dumps({
             "exposure": exposure,

@@ -85,6 +85,7 @@ def local_action(command: str, argv: Sequence[str], *, debug: bool = False) -> l
         parser.add_argument("--reports-dir", help="Local directory containing report files")
     if command == "compare":
         parser.add_argument("reports", nargs="*", metavar="REPORT_JSON")
+        parser.add_argument("--metrics", action="store_true", help="Print comparison timing to stderr")
     args = parser.parse_args(argv)
     try:
         settings = load_settings(args.config)
@@ -99,8 +100,10 @@ def local_action(command: str, argv: Sequence[str], *, debug: bool = False) -> l
             scope = parse_scope([args.range], exclude=args.exclude or settings.exclude, force=args.force)
             print(f"{scope.address_count:,} addresses in scope")
             print("Included scope:", ", ".join(scope.address_ranges))
-            print('Place authorized inventory in scans/ and run `vulnscan analyze`, '
-                  'or run `vulnscan analyze PATH_TO.xml --scope "RANGE"`.')
+            print(f"Place the XML export from your authorized collector in {settings.scans_dir}/.")
+            analyzed = " ".join(f'--scope "{interval}"' for interval in scope.address_ranges)
+            print(f'Analyze the newest XML: vulnscan analyze {analyzed}{" --force" if args.force else ""} --no-advisories')
+            print(f"Default report folder: {settings.reports_dir}")
             return 0
         directory = Path(args.reports_dir or settings.reports_dir)
         if command == "open":
@@ -115,11 +118,11 @@ def local_action(command: str, argv: Sequence[str], *, debug: bool = False) -> l
         if args.reports:
             if len(args.reports) != 2:
                 parser.error("Provide two reports. Run `vulnscan compare OLD_JSON NEW_JSON`.")
-            return ["--diff", *args.reports]
+            return ["--diff", *args.reports, *(["--metrics"] if args.metrics else [])]
         reports = saved_reports(directory, "json")
         if len(reports) < 2:
             parser.error(f"Found fewer than two JSON reports in {directory}. Run `vulnscan analyze` again.")
-        return ["--diff", str(reports[1]), str(reports[0])]
+        return ["--diff", str(reports[1]), str(reports[0]), *(["--metrics"] if args.metrics else [])]
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 
