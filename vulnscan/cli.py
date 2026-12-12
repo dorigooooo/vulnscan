@@ -8,15 +8,17 @@ import sqlite3
 import sys
 from collections import defaultdict
 from collections.abc import Iterator, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 
 from .diff import DiffError, compare_reports
-from .inventory import HostEvidence, Inventory, InventoryError, ServiceEvidence, load_inventory
+from .inventory import HostEvidence, Inventory, ServiceEvidence, load_inventory
 from .kev import KevCatalog, KevError, load_kev
 from .report import ReportFinding, identity_evidence, print_summary, write_reports
 from .services import Exposure, Severity, configuration_findings
-from .targets import Address, ScopeError, parse_scope
+from .targets import Address, parse_scope
 from .tls_check import tls_findings
+from .triage import load_triage
 from .vulndb import CveMatch, NvdClient, NvdError, match_product
 
 
@@ -35,6 +37,7 @@ def main(argv: Sequence[str] | None = None) -> int:
   vulnscan scan.xml --exposure external --output assessment-reports
   vulnscan assets.json --no-advisories
   vulnscan scan.xml --json-stdout
+  vulnscan scan.xml --triage-file local-triage.json
   vulnscan --diff old.json new.json""",
     )
     parser.add_argument("inventory", nargs="?", help="Local JSON or Nmap XML inventory file")
@@ -62,6 +65,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Assessment context (default: internal)",
     )
     parser.add_argument("--output", help="Report directory (default: reports)")
+    parser.add_argument("--triage-file", help="Local JSON triage decisions (default: ~/.vulnscan/triage.json, if present)")
     parser.add_argument(
         "--no-advisories", action="store_true", help="Run local configuration and TLS checks only"
     )
@@ -73,6 +77,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.inventory is not None or any((
             args.scope, args.targets_file is not None, args.exclude, args.force,
             args.exposure is not None, args.output is not None, args.no_advisories, args.json_stdout,
+            args.triage_file is not None,
         )):
             parser.error("--diff takes two report paths and cannot be combined with inventory assessment options")
         try:
@@ -89,7 +94,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         inventory = load_inventory(args.inventory)
         inventory = _filter_inventory(inventory, args.scope, args.targets_file, args.exclude, args.force)
-    except (InventoryError, ScopeError) as exc:
+        decisions = load_triage(args.triage_file)
+    except ValueError as exc:
         parser.error(str(exc))
 
     assessment_time = datetime.now(UTC)
@@ -106,6 +112,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not args.no_advisories:
         advisory_findings, catalog = _advisories(inventory, exposure, warnings)
         findings.extend(advisory_findings)
+
+    expired = set()
+    for index, finding in enumerate(findings):
+        key = finding.finding_key
+        decision = decisions.get(key)
+        if decision is None:
+            continue
+        if decision.expires <= assessment_time.date().isoformat():
+            expired.add(key)
+        else:
+            findings[index] = replace(finding, triage=decision)
+    warnings.extend(f"Triage expired for {key}. The finding is active again." for key in sorted(expired))
 
     for warning in (*inventory.warnings, *warnings):
         print(f"{inventory.source}: {warning}", file=sys.stderr)

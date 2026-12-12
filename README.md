@@ -104,6 +104,23 @@ JSON uses a `hosts` array. Each host has an `ip` and may include `status`, `host
 
 For TLS assessments, JSON producers can attach a `tls` object to the service. For example, `{"protocols": ["TLSv1", "TLSv1.2"], "expires_at": "2026-01-15T09:00:00Z", "self_signed": true, "subject": "CN=console.example", "issuer": "CN=console.example"}` records supported versions and server certificate details. Supply `self_signed` only when the collector has determined it. Nmap certificate subjects and issuers alone do not establish self-signature.
 
+## Persistent triage
+
+Use `--triage-file` to load decisions from a local JSON file. The default is `~/.vulnscan/triage.json` when present. Get the `finding_key` from an assessment JSON report and add a decision under that key.
+
+```json
+{
+  "192.0.2.10|tcp|23|service.telnet": {
+    "status": "risk_accepted",
+    "reason": "Temporary lab exception",
+    "owner": "Lab engineer",
+    "expires": "2027-01-31"
+  }
+}
+```
+
+Use `false_positive` for an incorrect match or `risk_accepted` for a documented exception. The decision expires at the start of its UTC expiry date. Suppressed findings remain in the exports and appear separately in HTML.
+
 ## Tests
 
 Install the editable package and test runner with `python -m pip install -r requirements.txt`. Run `py -m pytest` on Windows or `python3 -m pytest` on Linux. Advisory tests mock network requests.

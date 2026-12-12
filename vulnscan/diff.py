@@ -16,8 +16,8 @@ from .tls_check import certificate_expiry, recorded_legacy_protocols
 
 _TRANSPORTS = ("tcp", "udp", "sctp")
 _PORT_STATES = ("open", "closed", "filtered", "unfiltered", "open|filtered", "closed|filtered", "unknown")
-_FINDING_FIELDS = ("title", "severity", "status", "kev_status", "cvss_score", "review_reason")
-_TRACKED_FIELDS = ("severity", "status", "kev_status", "cvss_score")
+_FINDING_FIELDS = ("title", "severity", "status", "kev_status", "cvss_score", "review_reason", "triage")
+_TRACKED_FIELDS = ("severity", "status", "kev_status", "cvss_score", "triage")
 _TLS_VERSIONS = {"tls.protocol.tls10": "TLS 1.0", "tls.protocol.tls11": "TLS 1.1"}
 _HTTP_RULES = {"http.missing-hsts", "http.missing-nosniff", "http.missing-csp", "http.missing-frame-policy"}
 
@@ -229,7 +229,7 @@ def _compare_findings(old: _Snapshot, new: _Snapshot, same_exposure: bool) -> tu
 def _transition_proof(
     absent: _Snapshot, present: _Snapshot, endpoint: _Endpoint, rule_id: str, finding: dict, same_exposure: bool
 ) -> str | None:
-    if not same_exposure or finding["status"] != "Confirmed match" or present.states(endpoint) != ["open"]:
+    if not same_exposure or finding["triage"] or finding["status"] != "Confirmed match" or present.states(endpoint) != ["open"]:
         return None
     states = absent.states(endpoint)
     if states == ["closed"]:

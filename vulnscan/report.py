@@ -26,6 +26,7 @@ from .inventory import HostEvidence, Inventory, ServiceEvidence, Transport
 from .kev import KevCatalog
 from .services import ConfigurationFinding, Exposure, Severity
 from .targets import Address
+from .triage import TriageDecision, finding_key
 from .vulndb import NVD_ATTRIBUTION, CveMatch
 
 _SEVERITIES = ("Critical", "High", "Medium", "Low", "Info", "Unrated")
@@ -40,7 +41,7 @@ _PRODUCT_WIDTH = 12
 _CSV_COLUMNS = (
     "ip", "protocol", "port", "rule_id", "title", "severity", "status", "kev_status",
     "cvss_score", "cvss_source", "cpe_name", "description", "review_reason", "evidence", "remediation",
-    "product", "version",
+    "product", "version", "finding_key", "triage_status", "triage_reason", "triage_owner", "triage_expires",
 )
 
 
@@ -64,6 +65,12 @@ class ReportFinding:
     description: str | None = None
     product: str | None = None
     version: str | None = None
+    triage: TriageDecision | None = None
+
+    @property
+    def finding_key(self) -> str:
+        """Identify the finding even when its severity or review status changes."""
+        return finding_key(self.ip, self.protocol, self.port, self.rule_id)
 
     @classmethod
     def from_configuration(cls, finding: ConfigurationFinding) -> ReportFinding:
@@ -107,6 +114,7 @@ class ReportFinding:
             "ip": str(self.ip),
             "severity": self.severity or "Unrated",
             "status": "Needs review" if self.review_reason else "Confirmed match",
+            "finding_key": self.finding_key,
         }
 
 
@@ -162,7 +170,8 @@ def print_summary(
         emoji=False,
         highlight=False,
     )
-    items = sorted((finding.as_dict() for finding in findings), key=_risk_order)
+    all_items = [finding.as_dict() for finding in findings]
+    items = sorted((item for item in all_items if item["triage"] is None), key=_risk_order)
     console.print(Text(f"Assessment summary ({exposure.value} exposure)", style="bold"))
     counts = Table(box=box.ASCII)
     counts.add_column("Severity")
@@ -171,6 +180,8 @@ def print_summary(
     for severity, count in _counts(items).items():
         counts.add_row(Text(severity, style=_SEVERITY_STYLES.get(severity, "")), str(count["confirmed"]), str(count["review"]))
     console.print(counts)
+    if len(items) != len(all_items):
+        console.print(f"Suppressed findings: {len(all_items) - len(items)}")
 
     if items:
         rows = _terminal_rows(items)
@@ -389,14 +400,16 @@ def write_reports(
         "hosts": hosts,
         "findings": items,
     }
-    groups = _advisory_groups(items)
+    active = [item for item in items if item["triage"] is None]
+    groups = _advisory_groups(active)
     sections = _host_sections(hosts, items, groups)
-    summary = _counts(items)
+    summary = _counts(active)
     report["summary"] = {
         "host_count": len(sections),
         "confirmed_count": sum(bucket["confirmed"] for bucket in summary.values()),
         "review_count": sum(bucket["review"] for bucket in summary.values()),
-        "kev_count": sum(bool(item["kev_status"]) for item in items),
+        "kev_count": sum(bool(item["kev_status"]) for item in active),
+        "suppressed_count": len(items) - len(active),
         "by_severity": summary,
     }
 
@@ -413,7 +426,7 @@ def write_reports(
         json_path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
         _write_csv(csv_path, items)
         html_path.write_text(
-            _HTML.render(report=report, sections=sections, top_risks=_top_risks(items, groups)),
+            _HTML.render(report=report, sections=sections, top_risks=_top_risks(active, groups)),
             encoding="utf-8", errors="backslashreplace",
         )
         try:
@@ -543,7 +556,7 @@ def _host_sections(hosts: list[dict], findings: list[dict], groups: dict[tuple[s
         grouped_by_host[key[0]].append(group)
     sections = []
     for ip in observations.keys() | by_host.keys():
-        items = by_host[ip]
+        items = [item for item in by_host[ip] if item["triage"] is None]
         records = observations[ip]
         ungrouped = [item for item in items if _group_key(item) not in groups]
         sections.append({
@@ -552,6 +565,7 @@ def _host_sections(hosts: list[dict], findings: list[dict], groups: dict[tuple[s
             "records": records,
             "confirmed": [item for item in ungrouped if not item["review_reason"]],
             "review": [item for item in ungrouped if item["review_reason"]],
+            "suppressed": [item for item in by_host[ip] if item["triage"] is not None],
             "review_count": sum(bool(item["review_reason"]) for item in items),
             "advisory_groups": grouped_by_host[ip],
             "counts": _counts(items),
@@ -572,6 +586,9 @@ def _write_csv(path: Path, findings: Iterable[dict]) -> None:
         for item in findings:
             row = {key: item.get(key) for key in _CSV_COLUMNS}
             row["evidence"] = "\n".join(item["evidence"])
+            if item["triage"]:
+                for field, value in item["triage"].items():
+                    row[f"triage_{field}"] = value
             writer.writerow({key: _csv_cell(value) for key, value in row.items()})
 
 
@@ -627,6 +644,8 @@ _HTML = _JINJA.from_string("""<!doctype html>
       {% if item.kev_status %} · <strong class="tag">{{ item.kev_status }}</strong>{% endif %}
       {% if item.cvss_score is not none %} · CVSS v3.1 {{ item.cvss_score }}{% if item.cvss_source %} ({{ item.cvss_source }}){% endif %}{% endif %}</p>
     {% if item.description %}<p>{{ item.description }}</p>{% endif %}
+    {% if item.triage %}<p><strong>{{ item.triage.status | replace('_', ' ') | capitalize }}</strong> · {{ item.triage.owner }} · expires {{ item.triage.expires }}</p>
+    <p>{{ item.triage.reason }}</p>{% endif %}
     {% if item.review_reason %}<p><strong>Review reason</strong> {{ item.review_reason }}</p>{% endif %}
     <p><strong>Evidence</strong></p>
     <ul>{% for entry in item.evidence %}<li>{{ entry }}</li>{% endfor %}</ul>
@@ -646,6 +665,7 @@ _HTML = _JINJA.from_string("""<!doctype html>
       <div><dt>Confirmed matches</dt><dd>{{ report.summary.confirmed_count }}</dd></div>
       <div><dt>Needs review</dt><dd>{{ report.summary.review_count }}</dd></div>
       <div><dt>KEV findings</dt><dd>{{ report.summary.kev_count }}</dd></div>
+      {% if report.summary.suppressed_count %}<div><dt>Suppressed</dt><dd>{{ report.summary.suppressed_count }}</dd></div>{% endif %}
     </dl>
     <p>Confirmed matches are supported by imported evidence. For CVEs, verify the installed build and configuration against the vendor advisory.</p>
     {% if not report.advisory_lookup_enabled %}<p>Advisory lookups were disabled for this assessment.</p>{% endif %}
@@ -699,6 +719,9 @@ _HTML = _JINJA.from_string("""<!doctype html>
           {% for item in group.review %}{{ finding(item, true) }}{% endfor %}{% endif %}
         </details>{% endfor %}
       {% endif %}
+      {% if host.suppressed %}<details><summary>Suppressed findings ({{ host.suppressed | length }})</summary>
+        {% for item in host.suppressed %}{{ finding(item) }}{% endfor %}
+      </details>{% endif %}
       {% for record in host.records %}
         <details><summary>Imported service evidence · host status {{ record.status }}</summary>
         {% for service in record.services %}
