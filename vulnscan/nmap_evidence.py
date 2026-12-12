@@ -36,7 +36,7 @@ def port_observations(port: Element, service: Element | None) -> dict[str, objec
     if http:
         name = service.get("name", "").casefold() if service is not None else ""
         tunnel = service.get("tunnel", "").casefold() if service is not None else ""
-        if tls or tunnel in {"ssl", "tls"} or name in {"https", "ssl/http", "tls/http"}:
+        if tunnel in {"ssl", "tls"} or name in {"https", "ssl/http", "tls/http"}:
             http["scheme"] = "https"
         elif name == "http":
             http["scheme"] = "http"
@@ -76,23 +76,27 @@ def _recorded_tls_versions(script: Element) -> list[str]:
 def _http_headers(output: str) -> dict[str, object]:
     headers: dict[str, str] = {}
     fields: dict[str, object] = {}
-    complete = True
+    valid = True
+    completed_request = False
     for raw_line in output.splitlines():
         line = raw_line.strip()
         if not line:
             continue
+        if completed_request:
+            valid = False
         request = re.fullmatch(r"\(Request type: ([A-Z]+)\)", line)
         if request:
             fields["method"] = request.group(1)
+            completed_request = request.group(1) in {"HEAD", "GET"}
             continue
         if re.fullmatch(r"HTTP/\d(?:\.\d)? \d{3}(?: .*)?", line):
             continue
         name, separator, value = line.partition(":")
         key = name.casefold()
         if not separator or not _HEADER_NAME.fullmatch(name) or key in headers:
-            complete = False
+            valid = False
             continue
         headers[key] = value.strip()
     if headers:
-        fields.update(headers=headers, headers_complete=complete)
+        fields.update(headers=headers, headers_complete=valid and completed_request)
     return fields
