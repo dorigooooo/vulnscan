@@ -37,4 +37,18 @@ Ran `py -m benchmarks.red_inventory` on Windows with Python 3.14.7, three iterat
 
 Advisory processing was the slowest stage and recurring SQLite reads dominated the workload. A small, expiring in-process cache improved the fixture's median advisory throughput by about 13×. The fixture repeats one versioned application frequently, so highly diverse inventories and live API pacing will produce different results. There were 10,000 intentional skips per iteration for unversioned endpoint records. Preserving those outcomes keeps the report's coverage accurate.
 
-The fixture exercises local imports and exports, including the absence of version evidence. It produces no matched advisories, so it does not benchmark KEV download, triage, or dashboard rendering. Tests exercise KEV categorization, read-only cache diagnostics, saving triage decisions, interrupted pagination, and dashboard routes separately. Memory allocations were reduced by removing the whole XML tree and the entire encoded JSON and HTML strings from the working set. Peak memory was not measured. Tiny device and scope timings varied by a few milliseconds, and TLS p95 increased within this three-sample run.
+Memory allocations were reduced by removing the whole XML tree and the entire encoded JSON and HTML strings from the working set. Peak memory was not measured. Tiny device and scope timings varied by a few milliseconds, and TLS p95 increased within this three-sample run.
+
+The main fixture produces no matched advisories. A separate `py -m benchmarks.red_inventory --supporting-stages` run used the same inventory size, a synthetic in-memory KEV catalog, a local triage file with 1,000 decisions, and Flask's socket-free test client. It ran three iterations against the pre-change source archive at `48e19e7` and three against the updated branch. Dashboard rate counts requests per second. Browser rendering, collector activity, and external API latency were outside the benchmark.
+
+| Stage | Rate before → after (items/s) | Errors before → after | Total before → after (s) | p50 before → after (s) | p95 before → after (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| KEV annotation | 210,654 → 216,410 | 0 → 0 | 0.786 → 0.686 | 0.237 → 0.231 | 0.346 → 0.248 |
+| Triage load | 169,351 → 141,820 | 0 → 0 | 0.021 → 0.022 | 0.006 → 0.007 | 0.009 → 0.009 |
+| Triage apply | 307,978 → 295,728 | 0 → 0 | 0.051 → 0.054 | 0.016 → 0.017 | 0.021 → 0.020 |
+| Dashboard cold index | 1.637 → 2.054 | 0 → 0 | 1.711 → 1.498 | 0.611 → 0.487 | 0.616 → 0.530 |
+| Dashboard warm index | 2.076 → 626.488 | 0 → 0 | 1.416 → 0.004 | 0.482 → 0.002 | 0.485 → 0.002 |
+| Dashboard overview | 1.631 → 1.800 | 0 → 0 | 1.899 → 1.689 | 0.613 → 0.555 | 0.700 → 0.652 |
+| Dashboard findings | 1.670 → 2.098 | 0 → 0 | 1.862 → 1.423 | 0.599 → 0.477 | 0.727 → 0.489 |
+
+The dashboard reuses validated index metadata while a report's file identity, size, and timestamps stay the same. A full report open still validates the current file. The warm index improvement is for repeated requests in the same server process.

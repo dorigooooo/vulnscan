@@ -1,5 +1,3 @@
-__pycache__/
-*.pyc
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
@@ -22,3 +20,6 @@ scans/
 # Documentation and synthetic test fixtures are safe to track.
 !docs/**
 !tests/fixtures/**
+
+__pycache__/
+*.pyc
