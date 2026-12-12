@@ -30,7 +30,7 @@ def test_default_summary_is_compact_and_json_stdout_keeps_every_finding(tmp_path
     assert "service.telnet" in summary and "[bold]Example" in summary and "\x1b" not in summary, summary
     assert "192.0.2.110" in summary and "192.0.2.111" not in summary, summary
     assert "Showing 10 of 12 rows" in summary
-    assert all(f".{extension}" in summary for extension in ("json", "csv", "html"))
+    assert ".html" in summary and ".json" not in summary and ".csv" not in summary
     assert '"findings":' not in summary and "Disable Telnet" not in summary
 
     assert cli.main([*args, "--json-stdout"]) == 0

@@ -43,8 +43,11 @@ def test_local_shortcuts_use_newest_xml_and_assessment_time(tmp_path, capsys, mo
     capsys.readouterr()
     assert cli.main(["compare", "--reports-dir", str(output), "--metrics"]) == 0
     captured = capsys.readouterr()
-    assert json.loads(captured.out)["new_report"] == paths["json"]
+    assert "Synthetic" not in json.loads(captured.out)["new_report"]
+    assert ".json" not in json.loads(captured.out)["new_report"]
     assert "Run health" in captured.err
+    assert cli.main(["compare", "--reports-dir", str(output), "--json-stdout"]) == 0
+    assert json.loads(capsys.readouterr().out)["new_report"] == paths["json"]
 
 
 def test_debug_turns_on_explicit_error_traceback(tmp_path, capsys):

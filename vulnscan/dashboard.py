@@ -6,6 +6,7 @@ import json
 import os
 import re
 import stat
+from datetime import UTC, datetime
 from ipaddress import ip_address
 from pathlib import Path
 from urllib.parse import urlencode
@@ -17,6 +18,7 @@ from .dashboard_template import PAGE
 from .diff import DiffError, compare_documents, report_snapshot
 from .metrics import HEALTH_TABLE
 from .report import report_views
+from .report_names import report_label, time_from_value
 
 _REPORT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,230}\.json")
 _MAX_REPORT_SIZE = 64 * 1024 * 1024
@@ -53,7 +55,10 @@ def create_app(reports_directory: str | Path, *, allow_remote: bool = False) -> 
             abort(404, "Report not found or unreadable")
 
     def render(page: str, **context) -> str:
-        return render_template("dashboard.html", page=page, reports=_report_list(root, metadata), **context)
+        history = _report_list(root, metadata)
+        name = context.get("name")
+        label = next((item["label"] for item in history if item["name"] == name), None)
+        return render_template("dashboard.html", page=page, reports=history, report_label=label, **context)
 
     @app.get("/assets/<asset>")
     def assets(asset: str) -> Response:
@@ -85,6 +90,7 @@ def create_app(reports_directory: str | Path, *, allow_remote: bool = False) -> 
         history = _report_list(root, metadata)
         return render_template("dashboard.html", page="overview", name=name, report=document, hosts=hosts[:10],
                                top_risks=top_risks, reports=history, trend=_trend(history),
+                               report_label=_label(document),
                                breakdown=_breakdown(document["summary"]))
 
     @app.get("/reports/<name>/hosts")
@@ -168,6 +174,8 @@ def create_app(reports_directory: str | Path, *, allow_remote: bool = False) -> 
             previous, current = get_report(old), get_report(new)
             try:
                 changes = compare_documents(previous, current, old, new)
+                changes.pop("old_report")
+                changes.pop("new_report")
             except DiffError as exc:
                 error = str(exc)
         return render("compare", old=old, new=new, changes=changes, error=error, name=new if changes else None)
@@ -227,13 +235,20 @@ def _report_list(root: Path, cache: dict[str, tuple[tuple[int, ...], dict]]) -> 
         except (OSError, ValueError, RecursionError):
             continue
         entries[path.name] = (fingerprint, {
-            "name": path.name, "date": document["generated_at"], "summary": document["summary"],
+            "name": path.name, "date": document["generated_at"], "label": _label(document), "summary": document["summary"],
             "collection": document.get("collection"), "exposure": document["exposure"],
         })
     cache.update(entries)
     for name in cache.keys() - entries.keys():
         cache.pop(name, None)
-    return sorted((entry[1] for entry in entries.values()), key=lambda report: (report["date"], report["name"]), reverse=True)
+    return sorted((entry[1] for entry in entries.values()),
+                  key=lambda report: (time_from_value(report["date"]) or datetime.min.replace(tzinfo=UTC),
+                                      report["name"]), reverse=True)
+
+
+def _label(document: dict) -> str:
+    instant = time_from_value(document.get("generated_at"))
+    return report_label(instant, document.get("collection")) if instant is not None else "Saved assessment"
 
 
 def _paginate(rows: list) -> tuple[list, dict]:

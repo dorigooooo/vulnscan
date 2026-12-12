@@ -84,7 +84,7 @@ def test_reports_rank_hosts_limit_top_risks_and_separate_review(tmp_path):
     paths = write_reports(Inventory(tmp_path / "s.json", hosts), [*low_findings, critical],
                           output_dir=output, generated_at=timestamp)
     stems = {item.stem for item in (paths.json, paths.csv, paths.html)}
-    assert len(stems) == 1 and next(iter(stems)).startswith("vulnscan-20261212T233000000000Z-")
+    assert stems == {f"vulnscan-{timestamp.astimezone():%Y-%m-%d-%H%M}"}
     data = json.loads(paths.json.read_text(encoding="utf-8"))
     assert data["summary"]["by_severity"]["Critical"] == {"confirmed": 0, "review": 1}
     assert data["summary"]["confirmed_count"] == 12

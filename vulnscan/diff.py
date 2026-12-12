@@ -12,6 +12,7 @@ from ipaddress import ip_address
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .report_names import report_label
 from .services import Exposure, recorded_http_headers
 from .tls_check import certificate_expiry, recorded_legacy_protocols
 
@@ -52,7 +53,7 @@ class _Snapshot:
         return sorted({service["state"] for service in self.ports.get(endpoint, [])})
 
 
-def compare_reports(old_path: str | Path, new_path: str | Path) -> dict[str, object]:
+def compare_reports(old_path: str | Path, new_path: str | Path, *, friendly: bool = False) -> dict[str, object]:
     """Compare two version-1 assessment exports and return JSON-ready changes.
 
     An open/closed transition requires unambiguous states in both reports and
@@ -62,7 +63,11 @@ def compare_reports(old_path: str | Path, new_path: str | Path) -> dict[str, obj
     """
     old = _load_snapshot(Path(old_path))
     new = _load_snapshot(Path(new_path))
-    return _compare_snapshots(old, new)
+    changes = _compare_snapshots(old, new)
+    if friendly:
+        changes["old_report"] = report_label(old.generated_at, old.collection)
+        changes["new_report"] = report_label(new.generated_at, new.collection)
+    return changes
 
 
 def compare_documents(old: object, new: object, old_name: str, new_name: str) -> dict[str, object]:

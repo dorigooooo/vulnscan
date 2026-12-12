@@ -6,7 +6,7 @@ PAGE = """<!doctype html>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{{ {'index':'Saved reports', 'overview':'Overview', 'hosts':'Hosts', 'host':'Host details',
              'find':'Findings', 'finding':'Finding details', 'compare':'Compare', 'triage':'Triage',
-             'health':'Run health', 'missing':'Page unavailable'}[page] }} · vulnscan</title>
+             'health':'Run health', 'missing':'Page unavailable'}[page] }}{% if report_label %} · {{ report_label }}{% endif %} · vulnscan</title>
   <link rel="stylesheet" href="{{ url_for('assets', asset='theme.css') }}">
   <link rel="icon" href="{{ url_for('assets', asset='favicon.svg') }}" type="image/svg+xml">
   <script src="{{ url_for('assets', asset='dashboard.js') }}" defer></script>
@@ -29,9 +29,9 @@ PAGE = """<!doctype html>
 {% if reports %}
   <form action="{{ url_for('select') }}" method="get" data-loading>
     <label>Report<select name="report">
-      {% if selected and selected not in reports[:40] | map(attribute='name') | list %}<option selected>{{ selected }}</option>{% endif %}
+      {% if selected and selected not in reports[:40] | map(attribute='name') | list %}<option value="{{ selected }}" selected>{{ report_label or 'Saved assessment' }}</option>{% endif %}
       {% for item in reports[:40] %}<option value="{{ item.name }}"{% if selected == item.name %} selected{% endif %}>
-        {{ item.date }}{% if item.collection and item.collection.scope %} · {{ item.collection.scope }}{% endif %}
+        {{ item.label }}
       </option>{% endfor %}
     </select></label><button type="submit">View</button>
   </form>
@@ -96,8 +96,8 @@ PAGE = """<!doctype html>
 {% endmacro %}
 {% if page == 'index' %}
   <h1>Saved reports</h1>
-  {% if reports %}<section class="table"><table><thead><tr><th>Report</th><th>Date</th><th>Scope</th><th>Hosts</th><th>Severity counts</th></tr></thead><tbody>
-  {% for item in report_rows %}<tr data-row><td><a href="{{ url_for('overview', name=item.name) }}">{{ item.name }}</a></td><td>{{ item.date }}</td>
+  {% if reports %}<section class="table"><table><thead><tr><th>Report</th><th>Scope</th><th>Hosts</th><th>Severity counts</th></tr></thead><tbody>
+  {% for item in report_rows %}<tr data-row><td><a href="{{ url_for('overview', name=item.name) }}" title="{{ item.name }}">{{ item.label }}</a></td>
     <td>{{ item.collection.scope if item.collection and item.collection.scope else item.exposure }}</td><td>{{ item.summary.host_count }}</td>
     <td>{% if item.summary.by_severity is mapping %}{% for label, count in item.summary.by_severity.items() %}{% if count is mapping %}{{ label }} {{ count.confirmed|default(0) + count.review|default(0) }}{% if not loop.last %} · {% endif %}{% endif %}{% endfor %}{% endif %}</td></tr>{% endfor %}
   </tbody></table></section>{{ pagination() }}{% else %}<p>No readable reports. Run <code>vulnscan analyze PATH_TO.xml</code> to generate one.</p>{% endif %}
@@ -105,7 +105,7 @@ PAGE = """<!doctype html>
   <h1>Assessment diagnostics</h1>
   {% include 'health.html' %}
 {% elif page == 'overview' %}
-  <h1>Executive summary</h1><p>{{ report.generated_at }} · {{ report.exposure }} exposure</p>
+  <h1>Executive summary</h1><p><span title="{{ name }}">{{ report_label }}</span> · {{ report.exposure }} exposure</p>
   <p><a href="{{ url_for('health', name=name) }}">Run health</a></p>
   <section class="metrics"><div class="metric">Hosts<strong>{{ report.summary.host_count }}</strong></div>
     <div class="metric">Confirmed<strong>{{ report.summary.confirmed_count }}</strong></div>
@@ -167,8 +167,8 @@ PAGE = """<!doctype html>
   {% endfor %}</p>{{ findings_table() }}
 {% elif page == 'compare' %}
   <h1>Compare reports</h1>
-  <form class="filters" method="get" data-loading><label>Older report<select name="old" required><option value="">Select report</option>{% for item in reports %}<option value="{{ item.name }}"{% if old == item.name %} selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label>
-    <label>Newer report<select name="new" required><option value="">Select report</option>{% for item in reports %}<option value="{{ item.name }}"{% if new == item.name %} selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label><button type="submit">Compare</button></form>
+  <form class="filters" method="get" data-loading><label>Older report<select name="old" required><option value="">Select report</option>{% for item in reports %}<option value="{{ item.name }}"{% if old == item.name %} selected{% endif %}>{{ item.label }}</option>{% endfor %}</select></label>
+    <label>Newer report<select name="new" required><option value="">Select report</option>{% for item in reports %}<option value="{{ item.name }}"{% if new == item.name %} selected{% endif %}>{{ item.label }}</option>{% endfor %}</select></label><button type="submit">Compare</button></form>
   {% if error %}<p role="alert">{{ error }}</p>{% endif %}
   {% if changes %}<section><h2>Assessment changes</h2><div class="metrics">
     {% for key, label in [('new_ports','New ports'),('closed_ports','Closed ports'),('new_findings','New findings'),('fixed_findings','Fixed findings'),('changed_findings','Changed findings')] %}<div class="metric">{{ label }}<strong>{{ changes[key] | length }}</strong></div>{% endfor %}

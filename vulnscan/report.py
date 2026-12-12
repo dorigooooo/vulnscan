@@ -7,15 +7,14 @@ import json
 import os
 import sys
 from collections import defaultdict
-from collections.abc import Iterable
-from contextlib import suppress
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
 from typing import TextIO
-from uuid import uuid4
 
 from jinja2 import Environment, StrictUndefined
 from rich import box
@@ -29,6 +28,7 @@ from .coverage import COVERAGE_STATES, AdvisoryCoverage, endpoint_coverage
 from .inventory import HostEvidence, Inventory, ServiceEvidence, Transport
 from .kev import KevCatalog
 from .metrics import HEALTH_TABLE, RunMetrics
+from .report_names import report_label
 from .services import ConfigurationFinding, Exposure, Severity
 from .targets import Address
 from .triage import TriageDecision, finding_key
@@ -151,6 +151,7 @@ class ReportFiles:
     json: Path
     csv: Path
     html: Path
+    label: str = "Assessment report"
 
     def as_dict(self) -> dict[str, str]:
         """Return paths suitable for console output and JSON serialization."""
@@ -208,8 +209,8 @@ def print_summary(
     else:
         console.print("No findings were generated.")
     console.print(Text("Reports", style="bold"))
-    for name, path in files.as_dict().items():
-        console.print(Text.assemble((f"  {name.upper()}  ", "bold"), _terminal_text(path)), soft_wrap=True)
+    console.print(_terminal_text(f"  {files.html.parent} · {files.label}"), soft_wrap=True)
+    console.print(Text.assemble(("  HTML  ", "bold"), _terminal_text(str(files.html))), soft_wrap=True)
 
 
 def _terminal_width() -> int:
@@ -438,10 +439,11 @@ def write_reports(
 
     directory = Path(output_dir)
     directory.mkdir(parents=True, exist_ok=True)
-    prefix = f"vulnscan-{generated_at:%Y%m%dT%H%M%S%fZ}-{uuid4().hex[:12]}"
-    paths = ReportFiles(*(directory / f"{prefix}.{extension}" for extension in ("json", "csv", "html")))
+    label = report_label(generated_at, report["collection"])
     published: list[Path] = []
-    with TemporaryDirectory(prefix=".vulnscan-", dir=directory) as staging:
+    with _reserve_report_files(directory, generated_at, label) as paths, TemporaryDirectory(
+        prefix=".vulnscan-", dir=directory,
+    ) as staging:
         staging_dir = Path(staging)
         json_path = staging_dir / paths.json.name
         csv_path = staging_dir / paths.csv.name
@@ -452,7 +454,8 @@ def write_reports(
             html_path.open("w", encoding="utf-8", errors="backslashreplace") as html_stream,
         ):
             _write_json_fields(json_stream, report)
-            template = _HTML.stream(report=report, sections=sections, top_risks=top_risks)
+            template = _HTML.stream(report=report, sections=sections, top_risks=top_risks, label=paths.label,
+                                    report_id=paths.json.name)
             template.enable_buffering(64)
             html_stream.writelines(template)
             json_stream.flush()
@@ -476,6 +479,30 @@ def write_reports(
                     destination.unlink()
             raise
     return paths
+
+
+@contextmanager
+def _reserve_report_files(directory: Path, instant: datetime, label: str) -> Iterator[ReportFiles]:
+    """Reserve one basename across all three formats and concurrent writers."""
+    base = f"vulnscan-{instant.astimezone():%Y-%m-%d-%H%M}"
+    number = 1
+    while True:
+        stem = base if number == 1 else f"{base}-{number}"
+        paths = ReportFiles(directory / f"{stem}.json", directory / f"{stem}.csv", directory / f"{stem}.html", label)
+        claim = directory / f".{stem}.lock"
+        try:
+            with claim.open("x"):
+                pass
+        except FileExistsError:
+            number += 1
+            continue
+        try:
+            if not any(path.exists() or path.is_symlink() for path in (paths.json, paths.csv, paths.html)):
+                yield paths
+                return
+        finally:
+            claim.unlink()
+        number += 1
 
 
 def _write_json_fields(stream: TextIO, report: dict) -> None:
@@ -673,7 +700,7 @@ _HTML = _JINJA.from_string("""<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-  <title>vulnscan assessment report</title>
+  <title>{{ label }} · vulnscan</title>
   <style>""" + _THEME + """</style>
 </head>
 <body class="snapshot">
@@ -694,7 +721,7 @@ _HTML = _JINJA.from_string("""<!doctype html>
 {% endmacro %}
 <header>
   <h1>Vulnerability assessment</h1>
-  <p>{{ report.generated_at }} · {{ report.exposure | capitalize }} exposure</p>
+  <p><span title="{{ report_id }}">{{ label }}</span> · {{ report.exposure | capitalize }} exposure</p>
   <p>Inventory <code>{{ report.inventory_source }}</code></p>
   {% if report.collection %}<p>Scope {{ report.collection.scope }}{% if report.collection.vantage %} · Vantage {{ report.collection.vantage }}{% endif %}</p>
     {% if report.collection.nmap_options %}<p>Recorded Nmap options <code>{{ report.collection.nmap_options | join(' ') }}</code></p>{% endif %}

@@ -14,16 +14,16 @@ import sys
 import traceback
 import webbrowser
 from collections.abc import Sequence
+from html import unescape
 from pathlib import Path
 from tempfile import TemporaryFile
 from typing import NoReturn
 
 from .kev import cache_status
+from .report_names import report_label, saved_report_order
 from .settings import load_settings
 from .targets import parse_scope
 from .triage import record_decision
-
-_REPORT = re.compile(r"vulnscan-\d{8}T\d{12}Z-[a-f0-9]{12}")
 
 
 class Parser(argparse.ArgumentParser):
@@ -56,9 +56,20 @@ def newest_xml(directory: Path) -> Path:
 
 def saved_reports(directory: Path, extension: str) -> list[Path]:
     """Find generated reports in reverse assessment timestamp order."""
-    return sorted((
-        path for path in directory.glob(f"*.{extension}") if _REPORT.fullmatch(path.stem) and path.is_file()
-    ), reverse=True)
+    reports = []
+    for path in directory.glob(f"*.{extension}"):
+        if path.is_file() and (order := saved_report_order(path)) is not None:
+            reports.append((order, path))
+    return [path for _, path in sorted(reports, reverse=True)]
+
+
+def _opened_label(path: Path) -> str:
+    with path.open(encoding="utf-8", errors="replace") as stream:
+        match = re.search(r"<title>(.*?) · vulnscan</title>", stream.read(4096))
+    if match:
+        return "".join(char for char in unescape(match[1]) if char.isprintable())
+    order = saved_report_order(path)
+    return report_label(order[0]) if order else "Saved assessment"
 
 
 def local_action(command: str, argv: Sequence[str], *, debug: bool = False) -> list[str] | int:
@@ -86,6 +97,7 @@ def local_action(command: str, argv: Sequence[str], *, debug: bool = False) -> l
     if command == "compare":
         parser.add_argument("reports", nargs="*", metavar="REPORT_JSON")
         parser.add_argument("--metrics", action="store_true", help="Print comparison timing to stderr")
+        parser.add_argument("--json-stdout", action="store_true", help="Include full report paths for scripts")
     args = parser.parse_args(argv)
     try:
         settings = load_settings(args.config)
@@ -113,16 +125,19 @@ def local_action(command: str, argv: Sequence[str], *, debug: bool = False) -> l
             path = reports[0].resolve()
             if not webbrowser.open(path.as_uri()):
                 parser.error(f"Could not open a browser. Open {path} directly.")
-            print(path)
+            print(f"Opened {_opened_label(path)}")
             return 0
         if args.reports:
             if len(args.reports) != 2:
                 parser.error("Provide two reports. Run `vulnscan compare OLD_JSON NEW_JSON`.")
-            return ["--diff", *args.reports, *(["--metrics"] if args.metrics else [])]
-        reports = saved_reports(directory, "json")
-        if len(reports) < 2:
-            parser.error(f"Found fewer than two JSON reports in {directory}. Run `vulnscan analyze` again.")
-        return ["--diff", str(reports[1]), str(reports[0]), *(["--metrics"] if args.metrics else [])]
+            pair = args.reports
+        else:
+            saved = saved_reports(directory, "json")
+            if len(saved) < 2:
+                parser.error(f"Found fewer than two JSON reports in {directory}. Run `vulnscan analyze` again.")
+            pair = [str(saved[1]), str(saved[0])]
+        return ["--diff", *pair, *(["--metrics"] if args.metrics else []),
+                *(["--json-stdout"] if args.json_stdout else [])]
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 

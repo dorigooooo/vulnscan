@@ -126,7 +126,7 @@ def _run(argv: Sequence[str] | None) -> int:
         "--no-advisories", action="store_true", help="Run local configuration and TLS checks only"
     )
     parser.add_argument(
-        "--json-stdout", action="store_true", help="Print the full findings JSON instead of the terminal summary"
+        "--json-stdout", action="store_true", help="Print full findings JSON or include full report paths in a diff"
     )
     parser.add_argument("--metrics", action="store_true", help="Print rate, errors, and duration by stage")
     args = parser.parse_args(args_list)
@@ -134,13 +134,13 @@ def _run(argv: Sequence[str] | None) -> int:
     if args.diff is not None:
         if args.inventory is not None or any((
             args.scope, args.targets_file is not None, args.exclude, args.force,
-            args.exposure is not None, args.output is not None, args.no_advisories, args.json_stdout,
+            args.exposure is not None, args.output is not None, args.no_advisories,
             args.triage_file is not None, args.devices is not None, args.vantage is not None,
         )):
             parser.error("--diff takes two report paths and cannot be combined with inventory assessment options")
         try:
             with metrics.measure("diff", 2):
-                changes = compare_reports(*args.diff)
+                changes = compare_reports(*args.diff, friendly=not args.json_stdout)
         except DiffError as exc:
             parser.error(str(exc))
         print(json.dumps(changes, indent=2))
