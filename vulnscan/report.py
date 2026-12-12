@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
+from typing import TextIO
 from uuid import uuid4
 
 from jinja2 import Environment, StrictUndefined
@@ -454,8 +455,7 @@ def write_reports(
         if health:
             report["metrics"] = health
         with json_path.open("w", encoding="utf-8") as stream:
-            json.dump(report, stream, separators=(",", ":"), allow_nan=False)
-            stream.write("\n")
+            _write_json(stream, report)
         with html_path.open("w", encoding="utf-8", errors="backslashreplace") as stream:
             template = _HTML.stream(report=report, sections=sections, top_risks=top_risks, metrics=health)
             template.enable_buffering(64)
@@ -470,6 +470,25 @@ def write_reports(
                     destination.unlink()
             raise
     return paths
+
+
+def _write_json(stream: TextIO, report: dict) -> None:
+    """Serialize a record at a time using the accelerated JSON encoder."""
+    encoder = json.JSONEncoder(separators=(",", ":"), allow_nan=False)
+    stream.write("{")
+    for index, (key, value) in enumerate(report.items()):
+        stream.write(",\n" if index else "\n")
+        stream.write(encoder.encode(key) + ":")
+        if not isinstance(value, list):
+            stream.write(encoder.encode(value))
+            continue
+        stream.write("[")
+        for row_index, record in enumerate(value):
+            if row_index:
+                stream.write(",\n")
+            stream.write(encoder.encode(record))
+        stream.write("]")
+    stream.write("\n}\n")
 
 
 def _catalog_metadata(catalog: KevCatalog | None) -> dict | None:
