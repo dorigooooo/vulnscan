@@ -304,7 +304,7 @@ def _terminal_table(rows: list[_TerminalRow], console_width: int) -> Table:
     # layouts combine risk and status and can shorten grouped CVE captions.
     for combined, rules in ((False, wide_rules), (False, compact_rules), (True, wide_rules), (True, compact_rules)):
         rule_width = max(len("Rule / CVE"), *(len(rule) for rule in rules))
-        tail_width = risk_width + 4 if combined else severity_width + status_width + 5
+        tail_width = risk_width + 6 if combined else severity_width + status_width + 7
         product_width = console_width - ip_width - port_width - rule_width - tail_width
         if product_width >= _PRODUCT_WIDTH:
             break
@@ -318,7 +318,7 @@ def _terminal_table(rows: list[_TerminalRow], console_width: int) -> Table:
     port_width += extra_ports
     product_width -= extra_ip + extra_ports
 
-    table = Table(box=None, expand=True, collapse_padding=True, pad_edge=False)
+    table = Table(box=box.ASCII, expand=True, padding=0)
     table.add_column("IP", width=ip_width, min_width=min_ip_width, no_wrap=True)
     table.add_column("Port", width=port_width, min_width=_PORT_WIDTH, no_wrap=True)
     table.add_column("Product", width=product_width, no_wrap=True)
@@ -338,7 +338,8 @@ def _terminal_table(rows: list[_TerminalRow], console_width: int) -> Table:
 
 def _stacked_terminal_table(rows: list[_TerminalRow], width: int) -> Table:
     """Give each finding the full line width when the columns cannot fit."""
-    table = Table.grid(expand=True, padding=0)
+    table = Table(box=box.ASCII, expand=True, padding=0, show_header=False)
+    width = max(1, width - 2)
     table.add_column(width=width, no_wrap=True)
     for index, row in enumerate(rows):
         ip = _terminal_ip(row.ip, width)

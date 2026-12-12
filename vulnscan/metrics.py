@@ -10,6 +10,7 @@ from math import ceil
 from time import perf_counter
 from typing import TypeVar
 
+from rich import box
 from rich.console import Console
 from rich.table import Table
 
@@ -30,6 +31,7 @@ class RunMetrics:
 
     def __init__(self) -> None:
         self.stages: defaultdict[str, Stage] = defaultdict(Stage)
+        self.started = perf_counter()
 
     @contextmanager
     def measure(self, name: str, items: int = 0) -> Iterator[Stage]:
@@ -66,15 +68,53 @@ class RunMetrics:
             })
         return rows
 
-    def print(self, *, stderr: bool = False) -> None:
-        table = Table(title="Run health")
-        for name in ("Stage", "Items/s", "Errors and skips", "Total (s)", "p50 (s)", "p95 (s)"):
-            table.add_column(name)
-        for row in self.snapshot():
+    def print(self, *, stderr: bool = False, width: int | None = None) -> None:
+        elapsed = perf_counter() - self.started
+        console = Console(stderr=stderr, width=width, markup=False, highlight=False)
+        measurements = self.snapshot()
+        percentiles = any(row["samples"] > 1 for row in measurements)
+        headings = ("Stage", "Rate", "Errors and skips", "Total", *(("p50", "p95") if percentiles else ()))
+        rows = []
+        for row in measurements:
             errors = ", ".join(f"{kind}: {n}" for kind, n in row["errors"].items()) or "-"
-            table.add_row(row["stage"], f'{row["items_per_second"]:,.2f}', errors,
-                          *(f"{row[key]:.6f}" for key in ("total_seconds", "p50_seconds", "p95_seconds")))
-        Console(stderr=stderr).print(table)
+            quantiles = tuple(_milliseconds(row[key]) if row["samples"] > 1 else ""
+                              for key in ("p50_seconds", "p95_seconds")) if percentiles else ()
+            rows.append((row["stage"], _rate(row["items_per_second"]), errors,
+                         _milliseconds(row["total_seconds"]), *quantiles))
+
+        # Stack rows when a narrow display cannot fit the numbers side by side.
+        widths = [max(len(heading), *(len(row[index]) for row in rows)) if rows else len(heading)
+                  for index, heading in enumerate(headings)]
+        table = Table(title="Run health", box=box.ASCII, padding=(0, 1))
+        if sum(widths) + 3 * len(headings) + 1 <= console.width:
+            for index, heading in enumerate(headings):
+                numeric = index not in (0, 2)
+                table.add_column(heading, no_wrap=numeric, justify="right" if numeric else "left",
+                                 overflow="fold")
+            for cells in rows:
+                table.add_row(*cells)
+        else:
+            table.add_column("Stage details", overflow="fold")
+            for stage, *values in rows:
+                table.add_row("\n".join([stage, *(f"{heading} {value}" for heading, value in
+                                                   zip(headings[1:], values, strict=True) if value and value != "-")]))
+        console.print(table)
+        console.print(f"Total run time {_milliseconds(elapsed)}", soft_wrap=True)
+
+
+def _milliseconds(seconds: float) -> str:
+    return f"{seconds * 1000:.1f}".removesuffix(".0") + " ms"
+
+
+def _rate(items_per_second: float) -> str:
+    count = round(items_per_second)
+    units = ""
+    for suffix in ("k", "M", "G", "T"):
+        if count < 1000:
+            break
+        count = round(count / 1000)
+        units = suffix
+    return f"{count}{units}/s"
 
 
 HEALTH_TABLE = """
