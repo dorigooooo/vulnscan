@@ -1,5 +1,7 @@
 # vulnscan
 
+[![Tests](https://github.com/dorigooooo/vulnscan/actions/workflows/tests.yml/badge.svg)](https://github.com/dorigooooo/vulnscan/actions/workflows/tests.yml)
+
 `vulnscan` imports existing Nmap XML exports or JSON inventories. It checks recorded service, HTTP, and TLS configuration, matches product and version evidence to NVD advisories, and cross-checks those CVEs against CISA's Known Exploited Vulnerabilities (KEV) catalog. It writes timestamped JSON, CSV, and self-contained HTML reports.
 
 **Authorized use only.** Use evidence from systems you own or have written permission to assess. The tool is for detection and reporting only. Scope options filter imported host records, and advisory lookups query public catalogs.

@@ -1,0 +1,56 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
+    env:
+      NVD_API_KEY: ""
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install project and test dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: python -m pip install '.[test]'
+
+      - name: Install project and test dependencies (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\.venv\Scripts\python.exe -m pip install '.[test]'
+
+      - name: Run pytest (Linux)
+        if: runner.os == 'Linux'
+        run: python -m pytest
+
+      - name: Run pytest (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # The activated environment makes py use the matrix interpreter.
+          . .\.venv\Scripts\Activate.ps1
+          py -m pytest
