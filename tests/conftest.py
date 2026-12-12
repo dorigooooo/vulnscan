@@ -2,7 +2,6 @@
 
 import sys
 
-
 _NETWORK_EVENTS = {
     "socket.connect",
     "socket.getaddrinfo",

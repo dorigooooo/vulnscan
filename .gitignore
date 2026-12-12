@@ -8,6 +8,7 @@ __pycache__/
 .venv/
 .env
 OVERNIGHT_NOTES.md
+OVERNIGHT_NOTES_2.md
 
 # scan data and reports - never commit client data
 *.xml

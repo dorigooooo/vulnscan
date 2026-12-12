@@ -1,6 +1,7 @@
 import json
 from email.message import Message
 from io import BytesIO
+from ipaddress import ip_address
 from unittest.mock import Mock
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
@@ -8,8 +9,6 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from vulnscan import vulndb
-from ipaddress import ip_address
-
 from vulnscan.inventory import HostEvidence, ServiceEvidence
 from vulnscan.report import ReportFinding
 from vulnscan.services import Exposure, Severity
