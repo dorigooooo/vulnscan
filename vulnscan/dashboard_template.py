@@ -1,57 +1,106 @@
-"""Bundled dashboard template with static, inline presentation styles."""
+"""Autoescaped dashboard pages and their shared navigation."""
 
 PAGE = """<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>vulnscan reports</title>
-  <style>
-    :root { color-scheme: light; font-family: system-ui, sans-serif; background: #eef3f5; color: #152d3c; }
-    * { box-sizing: border-box; }
-    body { max-width: 74rem; margin: 0 auto; padding: 1rem clamp(.75rem, 4vw, 2rem) 3rem; }
-    nav { display: flex; flex-wrap: wrap; gap: 1rem; padding: 1rem 0; border-bottom: 3px solid #22717b; }
-    a { color: #086476; } h1 { margin-top: 1.35rem; }
-    section, article, form { background: white; border: 1px solid #d5e1e5; border-radius: .65rem; padding: 1rem; margin: 1rem 0; }
-    .table { overflow: auto; } table { border-collapse: collapse; width: 100%; }
-    th, td { border-bottom: 1px solid #d5e1e5; padding: .55rem; text-align: left; vertical-align: top; }
-    th { background: #e6eff2; } .metrics { display: flex; flex-wrap: wrap; gap: 1rem; }
-    .metric { background: #e6eff2; flex: 1 1 8rem; border-radius: .4rem; padding: .65rem; }
-    .metric strong { display: block; font-size: 1.3rem; }
-    .filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: .65rem; align-items: end; }
-    label, input, select { display: block; } input, select, button { font: inherit; padding: .3rem; width: 100%; }
-    button { background: #125c68; color: white; border: 0; border-radius: .25rem; cursor: pointer; }
-    pre { background: #eff4f6; padding: .65rem; white-space: pre-wrap; }
-    p, li, td, pre { overflow-wrap: anywhere; }
-    .critical, .high, .kev { color: #922542; font-weight: 700; }
-    .medium { color: #805400; font-weight: 700; }
-    @media (max-width: 35rem) { th, td { padding: .4rem; } }
-  </style>
+  <title>{{ {'index':'Saved reports', 'overview':'Overview', 'hosts':'Hosts', 'host':'Host details',
+             'find':'Findings', 'finding':'Finding details', 'compare':'Compare', 'triage':'Triage',
+             'health':'Run health', 'missing':'Page unavailable'}[page] }} · vulnscan</title>
+  <link rel="stylesheet" href="{{ url_for('assets', asset='theme.css') }}">
+  <link rel="icon" href="{{ url_for('assets', asset='favicon.svg') }}" type="image/svg+xml">
+  <script src="{{ url_for('assets', asset='dashboard.js') }}" defer></script>
 </head>
 <body>
-<nav aria-label="Report navigation"><a href="{{ url_for('index') }}"><strong>vulnscan</strong></a>
-  <a href="{{ url_for('compare') }}">Compare reports</a>
-  {% if name %}<a href="{{ url_for('overview', name=name) }}">Overview</a><a href="{{ url_for('find', name=name) }}">Findings</a>{% endif %}
+<a class="skip-link" href="#content">Skip to content</a>
+{% set selected = name or (reports[0].name if reports else '') %}
+<div class="shell">
+<aside class="sidebar"><nav aria-label="Report navigation">
+  <a class="brand" href="{{ url_for('index') }}"><strong>vulnscan</strong></a>
+  {% if selected %}{% for route, label in [('overview','Overview'),('host_list','Hosts'),('find','Findings')] %}
+  <a href="{{ url_for(route, name=selected) }}"{% if request.endpoint == route %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}{% endif %}
+  <a href="{{ url_for('compare') }}"{% if page == 'compare' %} aria-current="page"{% endif %}>Compare</a>
+  {% if selected %}{% for route, label in [('triage','Triage'),('health','Run health')] %}
+  <a href="{{ url_for(route, name=selected) }}"{% if request.endpoint == route %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}{% endif %}
+</nav></aside>
+<div class="workspace"><header class="topbar">
+{% if reports %}
+  <form action="{{ url_for('select') }}" method="get" data-loading>
+    <label>Report<select name="report">
+      {% if selected and selected not in reports[:40] | map(attribute='name') | list %}<option selected>{{ selected }}</option>{% endif %}
+      {% for item in reports[:40] %}<option value="{{ item.name }}"{% if selected == item.name %} selected{% endif %}>
+        {{ item.date }}{% if item.collection and item.collection.scope %} · {{ item.collection.scope }}{% endif %}
+      </option>{% endfor %}
+    </select></label><button type="submit">View</button>
+  </form>
+{% endif %}
+{% if selected %}
+  <form action="{{ url_for('find', name=selected) }}" method="get" role="search" aria-label="Search this report" data-loading>
+    <label>Search findings<input name="q" maxlength="250" type="search"></label><button type="submit">Search</button>
+  </form>
+{% endif %}
+  <button type="button" data-theme-control aria-pressed="false" hidden>Dark theme</button>
+  <span id="loading-status" role="status"></span>
+</header>
+<main id="content" tabindex="-1">
+{% macro pagination() %}
+{% if paging.pages > 1 %}<nav class="pagination" aria-label="Pagination">
+  {% if paging.page > 1 %}<a href="{{ query_url(page=paging.page - 1) }}">Previous</a>{% endif %}
+  <span>Page {{ paging.page }} of {{ paging.pages }}</span>
+  {% if paging.page < paging.pages %}<a href="{{ query_url(page=paging.page + 1) }}">Next</a>{% endif %}
+</nav>{% endif %}
+{% endmacro %}
+{% macro crumbs(parent, label) %}
+<nav class="breadcrumb" aria-label="Breadcrumb">
+  <a href="{{ url_for('index') }}">Saved reports</a> › <a href="{{ url_for('overview', name=name) }}">Overview</a>
+  › <a href="{{ url_for(parent, name=name) }}">{{ label }}</a> › <span aria-current="page">Details</span>
 </nav>
+{% endmacro %}
 {% macro finding(item) %}
-<article><h3>{{ item.title or item.rule_id }}</h3>
-  <p><strong class="{{ item.severity | lower }}">{{ item.severity }}</strong> · {{ item.ip }} ·
+<article><h2>Assessment evidence</h2>
+  <p><strong class="badge {{ item.severity | lower }}">{{ item.severity }}</strong> · {{ item.ip }} ·
      {% if item.port is none %}Host-wide{% else %}{{ item.protocol }}/{{ item.port }}{% endif %} · {{ item.status }}
      {% if item.kev_status %} · <span class="kev">{{ item.kev_status }}</span>{% endif %}</p>
+  <p><code id="copy-rule">{{ item.rule_id }}</code> <button type="button" data-copy="copy-rule" hidden>Copy rule ID</button></p>
+  {% if safe_key %}<p><code id="copy-triage">vulnscan triage "{{ safe_key }}" --accept --reason "REPLACE_WITH_REASON" --days 90</code>
+  <button type="button" data-copy="copy-triage" hidden>Copy triage command</button></p>{% endif %}
+  <p id="copy-status" role="status"></p>
   {% if item.product %}<p>{{ item.product }} {{ item.version or '' }}</p>{% endif %}
   {% if item.triage %}<p><strong>{{ item.triage.status | replace('_', ' ') }}</strong> · {{ item.triage.owner }} · expires {{ item.triage.expires }}</p><p>{{ item.triage.reason }}</p>{% endif %}
   {% if item.review_reason %}<p>{{ item.review_reason }}</p>{% endif %}
   {% if item.description %}<p>{{ item.description }}</p>{% endif %}
-  {% if item.evidence %}<details><summary>Evidence</summary><ul>{% for evidence in item.evidence %}<li>{{ evidence }}</li>{% endfor %}</ul></details>{% endif %}
+  {% if item.evidence %}<ul class="evidence">{% for evidence in item.evidence %}<li>{{ evidence }}</li>{% endfor %}</ul>{% endif %}
   {% if item.remediation %}<p><strong>Remediation</strong> {{ item.remediation }}</p>{% endif %}
 </article>
+{% endmacro %}
+{% macro findings_table() %}
+  <div class="table scroll" tabindex="0" role="region" aria-label="Finding results"><table>
+  <thead><tr>{% for field, label in [('rule','Rule or CVE'), ('ip','Host'), ('product','Product'), ('severity','Severity'), ('status','Status')] %}
+    <th scope="col"{% if sort == field %} aria-sort="{{ 'descending' if request.args.get('dir') == 'desc' else 'ascending' }}"{% endif %}>
+      {% if sort %}<a href="{{ sort_url(field) }}">{{ label }}</a>{% else %}{{ label }}{% endif %}</th>
+  {% endfor %}</tr></thead><tbody>
+  {% for index, entry in findings %}<tr data-row>
+    <td><a href="{{ url_for('finding_page', name=name, index=index) }}">{{ entry.rule_id }}</a><br>{{ entry.title or '' }}
+      {% if page == 'host' and (entry.evidence or entry.triage) %}<details><summary>Evidence and triage</summary>
+        {% if entry.triage %}<p>{{ entry.triage.owner }} · {{ entry.triage.reason }}</p>{% endif %}
+        {% if entry.evidence %}<ul>{% for line in entry.evidence %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}
+      </details>{% endif %}</td>
+    <td>{{ entry.ip }}{% if entry.port is not none %}<br>{{ entry.protocol }}/{{ entry.port }}{% endif %}</td>
+    <td>{{ entry.product or '—' }} {{ entry.version or '' }}</td>
+    <td><span class="badge {{ entry.severity | lower }}">{{ entry.severity }}</span></td>
+    <td>{{ status_label(entry) | replace('_', ' ') }}{% if entry.kev_status %}<br><strong class="kev">{{ entry.kev_status }}</strong>{% endif %}</td>
+  </tr>{% else %}<tr><td colspan="5">No findings match this view.</td></tr>{% endfor %}
+  </tbody></table></div>{{ pagination() }}
 {% endmacro %}
 {% if page == 'index' %}
   <h1>Saved reports</h1>
   {% if reports %}<section class="table"><table><thead><tr><th>Report</th><th>Date</th><th>Scope</th><th>Hosts</th><th>Severity counts</th></tr></thead><tbody>
-  {% for item in reports %}<tr><td><a href="{{ url_for('overview', name=item.name) }}">{{ item.name }}</a></td><td>{{ item.date }}</td>
+  {% for item in report_rows %}<tr data-row><td><a href="{{ url_for('overview', name=item.name) }}">{{ item.name }}</a></td><td>{{ item.date }}</td>
     <td>{{ item.collection.scope if item.collection and item.collection.scope else item.exposure }}</td><td>{{ item.summary.host_count }}</td>
     <td>{% if item.summary.by_severity is mapping %}{% for label, count in item.summary.by_severity.items() %}{% if count is mapping %}{{ label }} {{ count.confirmed|default(0) + count.review|default(0) }}{% if not loop.last %} · {% endif %}{% endif %}{% endfor %}{% endif %}</td></tr>{% endfor %}
-  </tbody></table></section>{% else %}<p>No readable reports in this directory.</p>{% endif %}
+  </tbody></table></section>{{ pagination() }}{% else %}<p>No readable reports. Run <code>vulnscan analyze PATH_TO.xml</code> to generate one.</p>{% endif %}
 {% elif page == 'health' %}
   <h1>Assessment diagnostics</h1>
   {% include 'health.html' %}
@@ -65,19 +114,46 @@ PAGE = """<!doctype html>
     {% if report.summary.suppressed_count %}<div class="metric">Suppressed<strong>{{ report.summary.suppressed_count }}</strong></div>{% endif %}</section>
   {% if report.warnings %}<section><details><summary>Assessment warnings</summary><ul>{% for warning in report.warnings %}<li>{{ warning }}</li>{% endfor %}</ul></details></section>{% endif %}
   {% if report.advisory_coverage %}<section><h2>Advisory coverage</h2><ul>{% for status, count in report.summary.advisory_coverage.items() %}<li>{{ status | replace('_', ' ') | capitalize }} · {{ count }}</li>{% endfor %}</ul></section>{% endif %}
-  <section><h2>Findings by severity</h2><ul>{% if report.summary.by_severity is mapping %}{% for label, count in report.summary.by_severity.items() %}{% if count is mapping %}<li>{{ label }} · {{ count.confirmed }} confirmed · {{ count.review }} need review</li>{% endif %}{% endfor %}{% endif %}</ul></section>
+  <section><h2>Findings by severity</h2><ul class="breakdown">{% for label, count, width in breakdown %}
+    <li><strong class="{{ label | lower }}">{{ label }}</strong>
+      <svg class="{{ label | lower }}" viewBox="0 0 100 3" preserveAspectRatio="none" aria-hidden="true"><rect width="{{ width }}" height="3" rx="1" fill="currentColor"/></svg>
+      <span>{{ count }}</span></li>{% endfor %}</ul></section>
+  <section><h2>Confirmed findings over time</h2>
+    {% if trend | length > 1 %}<svg class="trend" viewBox="0 0 320 112" role="img" aria-label="Confirmed findings across recent assessments">
+      <polyline points="{% for point in trend %}{{ point.x }},{{ point.y }} {% endfor %}" fill="none" stroke="currentColor" stroke-width="2"/>
+      {% for point in trend %}<circle cx="{{ point.x }}" cy="{{ point.y }}" r="4" fill="currentColor"><title>{{ point.date }} · {{ point.count }} confirmed</title></circle>{% endfor %}
+    </svg><details><summary>Trend values</summary><ul>{% for point in trend %}<li>{{ point.date }} · {{ point.count }} confirmed</li>{% endfor %}</ul></details>
+    {% else %}<p>Generate a second assessment to see a trend.</p>{% endif %}
+  </section>
   <section class="table"><h2>Top 10 risks</h2><table><thead><tr><th>Risk</th><th>Endpoint</th><th>Severity</th><th>Status</th></tr></thead><tbody>
   {% for item in top_risks %}<tr><td>{{ item.title }}{% if item.cve_count %} · {{ item.cve_count }} CVEs{% endif %}</td><td>{{ item.endpoint }}</td><td class="{{ item.severity | lower }}">{{ item.severity }}</td><td>{{ item.status }} {% if item.kev_status %}<span class="kev">{{ item.kev_status }}</span>{% endif %}</td></tr>{% else %}<tr><td colspan="4">No active findings</td></tr>{% endfor %}</tbody></table></section>
-  <section><h2>Hosts ranked by risk</h2><ol>{% for host in hosts %}<li><a href="{{ url_for('host_page', name=name, address=host.ip) }}">{{ host.ip }}</a> {{ host.hostnames | join(', ') }}{% if host.device and host.device.label %} · {{ host.device.label }}{% endif %}</li>{% endfor %}</ol></section>
+  <section><h2>Hosts ranked by risk</h2><ol>{% for host in hosts %}<li><a href="{{ url_for('host_page', name=name, address=host.ip) }}">{{ host.ip }}</a> {{ host.hostnames | join(', ') }}{% if host.device and host.device.label %} · {{ host.device.label }}{% endif %}</li>{% endfor %}</ol><a href="{{ url_for('host_list', name=name) }}">View all hosts</a></section>
+{% elif page == 'hosts' %}
+  <h1>Hosts</h1>
+  <form class="filters" method="get" data-loading><label>Host or address<input name="q" value="{{ query }}" maxlength="250"></label>
+  <button type="submit">Filter hosts</button></form>
+  <section class="table scroll" tabindex="0" aria-label="Host results"><table><thead><tr>
+    <th scope="col"><a href="{{ sort_url('ip') }}">Address</a></th><th scope="col">Hostname</th><th scope="col">Device</th>
+    </tr></thead><tbody>
+    {% for host in hosts %}<tr data-row><td><a href="{{ url_for('host_page', name=name, address=host.ip) }}">{{ host.ip }}</a></td>
+    <td>{{ host.hostnames | join(', ') }}</td><td>{{ host.device.label if host.device else '—' }}</td></tr>
+    {% else %}<tr><td colspan="3">No hosts match this view.</td></tr>{% endfor %}
+  </tbody></table></section>{{ pagination() }}
 {% elif page == 'host' %}
+  {{ crumbs('host_list','Hosts') }}
   <h1>{{ host.ip }}</h1><p>{{ host.hostnames | join(', ') }}</p>
   {% if host.device %}<section><h2>Device context</h2><p>{{ host.device.label or '' }} · {{ host.device.mac or '' }} · {{ host.device.vendor or '' }}</p><ul>{% for reason in host.device.reasons %}<li>{{ reason }}</li>{% endfor %}</ul></section>{% endif %}
   <section class="table"><h2>Recorded services</h2><table><thead><tr><th>Endpoint</th><th>State</th><th>Service</th><th>Product</th></tr></thead><tbody>
   {% for record in host.records %}{% for item in record.services %}<tr><td>{{ item.protocol }}/{{ item.port }}</td><td>{{ item.state }}</td><td>{{ item.name or '' }}</td><td>{{ item.product or '' }} {{ item.version or '' }}</td></tr>{% endfor %}{% endfor %}</tbody></table></section>
-  <h2>Findings</h2>{% for item in findings %}{{ finding(item) }}{% else %}<p>No findings recorded for this host.</p>{% endfor %}
-{% elif page == 'find' %}
-  <h1>Finding search</h1>
-  <form class="filters" method="get">
+  <h2>Findings</h2>{{ findings_table() }}
+  {% if findings %}<p class="muted">Recorded evidence and analyst decisions are available in each finding.</p>{% endif %}
+{% elif page == 'finding' %}
+  {{ crumbs('find','Findings') }}
+  <h1>{{ item.title or item.rule_id }}</h1>{{ finding(item) }}
+{% elif page in ('find', 'triage') %}
+  <h1>{{ 'Triage' if page == 'triage' else 'Finding search' }}</h1>
+  {% if page == 'triage' %}<p>Review saved decisions here. To add a decision, run <code>vulnscan triage --help</code>.</p>{% endif %}
+  <form class="filters" method="get" data-loading>
     <label>Search<input name="q" value="{{ filters.q }}"></label>
     <label>Host<input name="host" value="{{ filters.host }}"></label>
     <label>Product<input name="product" value="{{ filters.product }}"></label>
@@ -86,14 +162,19 @@ PAGE = """<!doctype html>
     <label>KEV<select name="kev"><option value="">Any</option><option value="yes"{% if filters.kev == 'yes' %} selected{% endif %}>Yes</option><option value="no"{% if filters.kev == 'no' %} selected{% endif %}>No</option></select></label>
     <button type="submit">Filter</button>
   </form>
-  <p>{{ findings | length }} matches</p>{% for item in findings %}{{ finding(item) }}{% endfor %}
+  <p>{{ paging.total }} matches {% for key, value in filters.items() if value %}
+    <a class="chip" href="{{ query_url(**{key:'', 'page':1}) }}" aria-label="Clear {{ key }} filter">{{ key | capitalize }} · {{ value }} ×</a>
+  {% endfor %}</p>{{ findings_table() }}
 {% elif page == 'compare' %}
   <h1>Compare reports</h1>
-  <form class="filters" method="get"><label>Older report<select name="old" required><option value="">Select report</option>{% for item in reports %}<option value="{{ item.name }}"{% if old == item.name %} selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label>
+  <form class="filters" method="get" data-loading><label>Older report<select name="old" required><option value="">Select report</option>{% for item in reports %}<option value="{{ item.name }}"{% if old == item.name %} selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label>
     <label>Newer report<select name="new" required><option value="">Select report</option>{% for item in reports %}<option value="{{ item.name }}"{% if new == item.name %} selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label><button type="submit">Compare</button></form>
   {% if error %}<p role="alert">{{ error }}</p>{% endif %}
   {% if changes %}<section><h2>Assessment changes</h2><div class="metrics">
     {% for key, label in [('new_ports','New ports'),('closed_ports','Closed ports'),('new_findings','New findings'),('fixed_findings','Fixed findings'),('changed_findings','Changed findings')] %}<div class="metric">{{ label }}<strong>{{ changes[key] | length }}</strong></div>{% endfor %}
   </div>{% for note in changes.coverage_changes.notes %}<p>{{ note }}</p>{% endfor %}<details><summary>Full diff and coverage changes</summary><pre>{{ changes | tojson(indent=2) }}</pre></details></section>{% endif %}
+{% elif page == 'missing' %}
+  <h1>Page unavailable</h1><p>This report or detail may have moved, or the file could not be read.</p>
+  <p><a href="{{ url_for('index') }}">Return to saved reports</a></p>
 {% endif %}
-</body></html>"""
+</main></div></div></body></html>"""

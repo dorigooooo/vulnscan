@@ -6,9 +6,11 @@ import json
 import os
 import re
 import stat
+from ipaddress import ip_address
 from pathlib import Path
+from urllib.parse import urlencode
 
-from flask import Flask, abort, render_template, request
+from flask import Flask, Response, abort, redirect, render_template, request, url_for
 from jinja2 import DictLoader
 
 from .dashboard_template import PAGE
@@ -19,6 +21,8 @@ from .report import report_views
 _REPORT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,230}\.json")
 _MAX_REPORT_SIZE = 64 * 1024 * 1024
 _SEVERITIES = ("Critical", "High", "Medium", "Low", "Info", "Unrated")
+_ASSETS = {"theme.css": "text/css", "dashboard.js": "text/javascript", "favicon.svg": "image/svg+xml"}
+_PAGE_SIZE = 40
 
 
 def create_app(reports_directory: str | Path, *, allow_remote: bool = False) -> Flask:
@@ -28,10 +32,14 @@ def create_app(reports_directory: str | Path, *, allow_remote: bool = False) -> 
     app.config.update(DEBUG=False, TRUSTED_HOSTS=None if allow_remote else ["localhost", "127.0.0.1", "[::1]"])
     app.jinja_loader = DictLoader({"dashboard.html": PAGE, "health.html": HEALTH_TABLE})
     app.jinja_env.autoescape = True
+    metadata: dict[str, tuple[tuple[int, ...], dict]] = {}
 
     @app.after_request
     def secure_response(response):
-        response.headers["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; "
+            "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        )
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -44,25 +52,66 @@ def create_app(reports_directory: str | Path, *, allow_remote: bool = False) -> 
         except (OSError, ValueError, RecursionError):
             abort(404, "Report not found or unreadable")
 
+    def render(page: str, **context) -> str:
+        return render_template("dashboard.html", page=page, reports=_report_list(root, metadata), **context)
+
+    @app.get("/assets/<asset>")
+    def assets(asset: str) -> Response:
+        if asset not in _ASSETS:
+            abort(404)
+        return Response((Path(__file__).parent / "assets" / asset).read_bytes(), mimetype=_ASSETS[asset])
+
+    @app.errorhandler(404)
+    def missing(_error):
+        return render_template("dashboard.html", page="missing", reports=[]), 404
+
     @app.get("/")
     def index() -> str:
-        return render_template("dashboard.html", page="index", reports=_report_list(root))
+        reports = _report_list(root, metadata)
+        rows, paging = _paginate(reports)
+        return render_template("dashboard.html", page="index", reports=reports, report_rows=rows, paging=paging)
+
+    @app.get("/select")
+    def select():
+        name = request.args.get("report", "")
+        if not _REPORT_NAME.fullmatch(name):
+            abort(404)
+        return redirect(url_for("overview", name=name))
 
     @app.get("/reports/<name>")
     def overview(name: str) -> str:
         document = get_report(name)
         hosts, top_risks = report_views(document["hosts"], document["findings"])
-        return render_template("dashboard.html", page="overview", name=name, report=document, hosts=hosts, top_risks=top_risks)
+        history = _report_list(root, metadata)
+        return render_template("dashboard.html", page="overview", name=name, report=document, hosts=hosts[:10],
+                               top_risks=top_risks, reports=history, trend=_trend(history),
+                               breakdown=_breakdown(document["summary"]))
+
+    @app.get("/reports/<name>/hosts")
+    def host_list(name: str) -> str:
+        document = get_report(name)
+        hosts, _ = report_views(document["hosts"], document["findings"])
+        query = request.args.get("q", "").strip()[:250]
+        if query:
+            hosts = [host for host in hosts if query.casefold() in
+                     " ".join((host["ip"], *host["hostnames"])).casefold()]
+        sort = request.args.get("sort", "risk")
+        if sort == "ip":
+            hosts.sort(key=lambda host: _ip_sort(host["ip"]), reverse=request.args.get("dir") == "desc")
+        rows, page_info = _paginate(hosts)
+        return render("hosts", name=name, hosts=rows, paging=page_info, query=query, sort=sort)
 
     @app.get("/reports/<name>/hosts/<address>")
     def host_page(name: str, address: str) -> str:
         document = get_report(name)
-        hosts, _ = report_views(document["hosts"], document["findings"])
+        findings = [(index, item) for index, item in enumerate(document["findings"]) if item["ip"] == address]
+        hosts, _ = report_views([host for host in document["hosts"] if host["ip"] == address],
+                                [item for _, item in findings])
         host = next((item for item in hosts if item["ip"] == address), None)
         if host is None:
             abort(404, "Host not found in this report")
-        findings = [item for item in document["findings"] if item["ip"] == address]
-        return render_template("dashboard.html", page="host", name=name, host=host, findings=findings)
+        rows, page_info = _paginate(findings)
+        return render("host", name=name, host=host, findings=rows, paging=page_info)
 
     @app.get("/reports/<name>/health")
     def health(name: str) -> str:
@@ -72,15 +121,43 @@ def create_app(reports_directory: str | Path, *, allow_remote: bool = False) -> 
             row for row in rows[:40]
             if isinstance(row, dict) and isinstance(row.get("errors"), dict) and isinstance(row.get("stage"), str)
         ] if isinstance(rows, list) else []
-        return render_template("dashboard.html", page="health", name=name, metrics=metrics)
+        return render("health", name=name, metrics=metrics)
 
     @app.get("/reports/<name>/findings")
     def find(name: str) -> str:
+        return render_findings(name)
+
+    @app.get("/reports/<name>/triage")
+    def triage(name: str) -> str:
+        return render_findings(name, triaged=True)
+
+    def render_findings(name: str, *, triaged: bool = False) -> str:
         document = get_report(name)
-        filters = {key: request.args.get(key, "").strip() for key in ("q", "severity", "status", "kev", "host", "product")}
-        findings = [item for item in document["findings"] if _matches(item, filters)]
-        return render_template("dashboard.html", page="find", name=name, filters=filters, findings=findings,
-                               severities=_SEVERITIES)
+        filters = {key: request.args.get(key, "").strip()[:250]
+                   for key in ("q", "severity", "status", "kev", "host", "product")}
+        findings = [(index, item) for index, item in enumerate(document["findings"])
+                    if (not triaged or item["triage"]) and _matches(item, filters)]
+        sort = request.args.get("sort", "severity")
+        keys = {"severity": lambda item: _SEVERITIES.index(item["severity"]),
+                "ip": lambda item: _ip_sort(item["ip"]),
+                "rule": lambda item: item["rule_id"].casefold(),
+                "product": lambda item: (item["product"] or "").casefold(),
+                "status": lambda item: _status(item).casefold()}
+        sort_key = keys.get(sort, keys["severity"])
+        findings.sort(key=lambda pair: sort_key(pair[1]), reverse=request.args.get("dir") == "desc")
+        rows, page_info = _paginate(findings)
+        return render("triage" if triaged else "find", name=name, filters=filters, findings=rows,
+                      severities=_SEVERITIES, paging=page_info, sort=sort)
+
+    @app.get("/reports/<name>/findings/<int:index>")
+    def finding_page(name: str, index: int) -> str:
+        findings = get_report(name)["findings"]
+        if index >= len(findings):
+            abort(404)
+        item = findings[index]
+        key = item.get("finding_key")
+        safe_key = key if isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9_.:|%-]{1,300}", key) else None
+        return render("finding", name=name, item=item, safe_key=safe_key)
 
     @app.get("/compare")
     def compare() -> str:
@@ -93,8 +170,11 @@ def create_app(reports_directory: str | Path, *, allow_remote: bool = False) -> 
                 changes = compare_documents(previous, current, old, new)
             except DiffError as exc:
                 error = str(exc)
-        return render_template("dashboard.html", page="compare", reports=_report_list(root),
-                               old=old, new=new, changes=changes, error=error)
+        return render("compare", old=old, new=new, changes=changes, error=error, name=new if changes else None)
+
+    @app.context_processor
+    def table_helpers() -> dict:
+        return {"query_url": _query_url, "sort_url": _sort_url, "status_label": _status}
 
     return app
 
@@ -133,21 +213,85 @@ def _read_report(root: Path, name: str) -> dict:
     return document
 
 
-def _report_list(root: Path) -> list[dict]:
-    reports = []
+def _report_list(root: Path, cache: dict[str, tuple[tuple[int, ...], dict]]) -> list[dict]:
+    entries: dict[str, tuple[tuple[int, ...], dict]] = {}
     for path in root.glob("*.json"):
         try:
+            info = path.lstat()
+            fingerprint = (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+            existing = cache.get(path.name)
+            if existing and existing[0] == fingerprint:
+                entries[path.name] = existing
+                continue
             document = _read_report(root, path.name)
         except (OSError, ValueError, RecursionError):
             continue
-        reports.append({"name": path.name, "date": document["generated_at"], "summary": document["summary"],
-                        "collection": document.get("collection"), "exposure": document["exposure"]})
-    return sorted(reports, key=lambda report: (report["date"], report["name"]), reverse=True)
+        entries[path.name] = (fingerprint, {
+            "name": path.name, "date": document["generated_at"], "summary": document["summary"],
+            "collection": document.get("collection"), "exposure": document["exposure"],
+        })
+    cache.update(entries)
+    for name in cache.keys() - entries.keys():
+        cache.pop(name, None)
+    return sorted((entry[1] for entry in entries.values()), key=lambda report: (report["date"], report["name"]), reverse=True)
+
+
+def _paginate(rows: list) -> tuple[list, dict]:
+    pages = max(1, (len(rows) + _PAGE_SIZE - 1) // _PAGE_SIZE)
+    page = min(pages, max(1, request.args.get("page", 1, type=int)))
+    first = (page - 1) * _PAGE_SIZE
+    return rows[first:first + _PAGE_SIZE], {"page": page, "pages": pages, "total": len(rows)}
+
+
+def _query_url(**updates) -> str:
+    keys = {"q", "severity", "status", "kev", "host", "product", "dir", "sort", "page"}
+    parameters = {key: value for key, value in request.args.items() if key in keys and len(value) <= 250}
+    parameters.update(updates)
+    base = url_for(request.endpoint or "index", **(request.view_args or {}))
+    return f"{base}?{urlencode(parameters)}" if parameters else base
+
+
+def _sort_url(field: str) -> str:
+    descending = request.args.get("sort") == field and request.args.get("dir") != "desc"
+    return _query_url(sort=field, dir="desc" if descending else "asc", page=1)
+
+
+def _ip_sort(address: str) -> tuple[int, int]:
+    ip = ip_address(address)
+    return ip.version, int(ip)
+
+
+def _status(item: dict) -> str:
+    return str(item["triage"].get("status", "")) if item.get("triage") else str(item["status"])
+
+
+def _count(value: object) -> int:
+    return min(value, 10**9) if type(value) is int and value >= 0 else 0
+
+
+def _breakdown(summary: dict) -> list[tuple[str, int, float]]:
+    buckets = summary.get("by_severity")
+    buckets = buckets if isinstance(buckets, dict) else {}
+    counts = {}
+    for label in _SEVERITIES:
+        bucket = buckets.get(label)
+        counts[label] = _count(bucket.get("confirmed")) + _count(bucket.get("review")) if isinstance(bucket, dict) else 0
+    largest = max(counts.values()) or 1
+    return [(label, count, round(count * 100 / largest, 2)) for label, count in counts.items()]
+
+
+def _trend(reports: list[dict]) -> list[dict]:
+    recent = list(reversed(reports[:12]))
+    largest = max((_count(report["summary"].get("confirmed_count")) for report in recent), default=0) or 1
+    return [
+        {"date": report["date"][:10], "count": (count := _count(report["summary"].get("confirmed_count"))),
+         "x": 16 + 288 * index / max(1, len(recent) - 1), "y": 98 - 82 * count / largest}
+        for index, report in enumerate(recent)
+    ]
 
 
 def _matches(item: dict, filters: dict[str, str]) -> bool:
-    triage = item.get("triage")
-    status = str(triage.get("status", "")) if triage else item["status"]
+    status = _status(item)
     text = " ".join(str(item.get(field) or "") for field in ("rule_id", "title", "description", "product", "evidence"))
     return (
         (not filters["severity"] or item["severity"] == filters["severity"])

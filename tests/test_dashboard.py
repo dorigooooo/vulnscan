@@ -74,3 +74,58 @@ def test_serve_requires_explicit_remote_opt_in(tmp_path, monkeypatch, capsys):
     assert not calls and "--allow-remote" in capsys.readouterr().err
     assert main(["serve", "--reports-dir", str(tmp_path)]) == 0
     assert calls == [{"host": "127.0.0.1", "port": 5000, "debug": False, "use_reloader": False}]
+
+
+def test_dashboard_pages_sort_paginate_and_use_local_assets(tmp_path):
+    ip = ip_address("192.0.2.10")
+    host = HostEvidence(ip, hostnames=("web.example",))
+    findings = [
+        ReportFinding(ip, port, "tcp", f"example.rule-{port:03}", f"Synthetic finding {port}",
+                      Severity.HIGH, ("Recorded only",), "Example remediation")
+        for port in range(1, 46)
+    ]
+    report = write_reports(Inventory(Path("synthetic.json"), (host,)), findings, output_dir=tmp_path)
+    name = report.json.name
+    client = create_app(tmp_path).test_client()
+    path = f"/reports/{name}"
+    first = client.get(f"{path}/findings?sort=rule&dir=desc")
+    assert "45 matches" in first.text and "Page 1 of 2" in first.text
+    assert first.text.index("example.rule-045") < first.text.index("example.rule-044")
+    assert "example.rule-001" not in first.text
+    assert 'aria-sort="descending"' in first.text
+    assert 'data-theme-control aria-pressed="false"' in first.text
+    assert 'aria-label="Search this report"' in first.text
+    assert first.text.count("<h1>") == 1
+    assert "'unsafe-inline'" not in first.headers["Content-Security-Policy"]
+    next_page = client.get(f"{path}/findings?sort=rule&dir=desc&page=2")
+    assert "example.rule-001" in next_page.text and "Page 2 of 2" in next_page.text
+    filtered = client.get(f"{path}/findings?q=example.rule-001&name=ignored")
+    assert "Clear q filter" in filtered.text and "1 matches" in filtered.text
+    assert "web.example" in client.get(f"{path}/hosts?sort=ip").text
+    assert "0 matches" in client.get(f"{path}/triage").text
+    detail = client.get(f"{path}/findings/0")
+    assert 'aria-label="Breadcrumb"' in detail.text and 'data-copy="copy-rule"' in detail.text
+    assert detail.text.index("<h1>") < detail.text.index("<h2>")
+    assert "Page unavailable" in client.get(f"{path}/findings/100").text
+    assert client.get("/assets/theme.css").status_code == 200
+    assert client.get("/assets/dashboard.js").status_code == 200
+    assert client.get("/assets/elsewhere.css").status_code == 404
+
+
+def test_severity_labels_meet_aa_contrast_in_both_themes(tmp_path):
+    css = create_app(tmp_path).test_client().get("/assets/theme.css").text
+    themes = [css.split("@media", 1)[0], css.split(':root[data-theme="dark"]', 1)[1].split("}", 1)[0]]
+
+    def color(block, name):
+        return block.split(f"--{name}: #", 1)[1].split(";", 1)[0].replace("fff", "ffffff")[:6]
+
+    def luminance(hex_value):
+        channels = [int(hex_value[part:part + 2], 16) / 255 for part in (0, 2, 4)]
+        linear = [value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4 for value in channels]
+        return sum(channel * weight for channel, weight in zip(linear, (0.2126, 0.7152, 0.0722), strict=True))
+
+    for block in themes:
+        for severity in ("critical", "high", "medium", "low", "info", "unrated"):
+            for background in ("surface", "raised", "bg"):
+                low, high = sorted((luminance(color(block, severity)), luminance(color(block, background))))
+                assert (high + 0.05) / (low + 0.05) >= 4.5, (severity, background, block)

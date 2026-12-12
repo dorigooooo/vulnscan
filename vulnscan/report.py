@@ -661,6 +661,7 @@ def _csv_cell(value: object) -> object:
 
 _JINJA = Environment(autoescape=True, undefined=StrictUndefined, trim_blocks=True, lstrip_blocks=True)
 _JINJA.filters["pretty_json"] = lambda value: json.dumps(value, indent=2, allow_nan=False)
+_THEME = (Path(__file__).parent / "assets" / "theme.css").read_text(encoding="utf-8")
 _HTML = _JINJA.from_string("""<!doctype html>
 <html lang="en">
 <head>
@@ -668,34 +669,9 @@ _HTML = _JINJA.from_string("""<!doctype html>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
   <title>vulnscan assessment report</title>
-  <style>
-    :root { color-scheme: light; font-family: system-ui, sans-serif; color: #172d3e; background: #f1f5f8; }
-    body { max-width: 75rem; margin: auto; padding: clamp(1rem, 4vw, 3rem); }
-    header { border-bottom: .25rem solid #236d78; padding-bottom: 1.25rem; }
-    main > section, .host { margin-block: 1.5rem; }
-    .panel, .host { background: #fff; border: 1px solid #d7e1e7; border-radius: .75rem; padding: clamp(1rem, 3vw, 1.75rem); }
-    h1, h2, h3, h4 { line-height: 1.2; }
-    h2 { margin-top: 0; }
-    .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: .8rem; }
-    .metrics div { background: #eaf3f6; padding: .8rem; border-radius: .5rem; }
-    dd { margin: 0; }
-    .metrics dd { font-size: 1.5rem; font-weight: 700; }
-    .table-wrap { overflow-x: auto; }
-    table { width: 100%; border-collapse: collapse; }
-    th, td { text-align: left; vertical-align: top; padding: .55rem; border-bottom: 1px solid #d7e1e7; }
-    thead { background: #eef3f5; }
-    .critical { color: #942042; } .high { color: #922f20; } .medium { color: #805400; }
-    .review { border-left: .25rem solid #ae7a19; }
-    .finding { border-bottom: 1px solid #d7e1e7; padding: .5rem 1rem; margin-bottom: .5rem; }
-    .tag { color: #942042; font-weight: 700; }
-    code, pre, p, li, td { overflow-wrap: anywhere; }
-    pre { white-space: pre-wrap; background: #eef3f5; padding: .75rem; }
-    a { color: #075f70; }
-    summary { cursor: pointer; margin-block: .5rem; }
-    @media print { :root, .panel, .host { background: #fff; } body { max-width: none; padding: 0; } }
-  </style>
+  <style>""" + _THEME + """</style>
 </head>
-<body>
+<body class="snapshot">
 {% macro finding(item, review=false) %}
   <div class="finding{% if review %} review{% endif %}">
     <h4>{{ item.title }}{% if item.title != item.rule_id %} <code>{{ item.rule_id }}</code>{% endif %}</h4>
@@ -720,7 +696,6 @@ _HTML = _JINJA.from_string("""<!doctype html>
   {% endif %}
 </header>
 <main>
-""" + HEALTH_TABLE + """
   <section class="panel" aria-labelledby="executive-summary">
     <h2 id="executive-summary">Executive summary</h2>
     <dl class="metrics">
@@ -766,6 +741,7 @@ _HTML = _JINJA.from_string("""<!doctype html>
       {% endfor %}</tbody>
     </table></div>{% else %}<p>No hosts were imported.</p>{% endif %}
   </section>
+""" + HEALTH_TABLE + """
   <section aria-labelledby="host-details">
     <h2 id="host-details">Host details</h2>
     {% for host in sections %}<article class="host" id="host-{{ loop.index }}">
