@@ -1,10 +1,16 @@
 import csv
 import json
 import re
+from ipaddress import ip_address
 from pathlib import Path
 from unittest.mock import Mock
 
+import pytest
+from rich.console import Console
+
 from vulnscan import cli
+from vulnscan.report import ReportFiles, ReportFinding, print_summary
+from vulnscan.services import Exposure, Severity
 
 
 def test_default_summary_is_compact_and_json_stdout_keeps_every_finding(tmp_path, monkeypatch, capsys):
@@ -21,12 +27,12 @@ def test_default_summary_is_compact_and_json_stdout_keeps_every_finding(tmp_path
     assert cli.main(args) == 0
     summary = capsys.readouterr().out
     assert "Assessment summary (internal exposure)" in summary
-    assert "Confirmed" in summary and "Needs review" in summary
+    assert "Confirmed" in summary and "Review" in summary
     assert re.search(r"High\s+12\s+0", summary)
     assert "Top findings" in summary and "Rule / CVE" in summary and "Product" in summary
     assert "service.telnet" in summary and "[bold]Example" in summary and "\x1b" not in summary
     assert "192.0.2.110" in summary and "192.0.2.111" not in summary
-    assert "Showing 10 of 12 findings" in summary
+    assert "Showing 10 of 12 rows" in summary
     assert all(f".{extension}" in summary for extension in ("json", "csv", "html"))
     assert '"findings":' not in summary and "Disable Telnet" not in summary
 
@@ -80,3 +86,70 @@ def test_os_cpes_are_one_host_wide_info_review_per_host(tmp_path, monkeypatch, c
         host_rows = [item for item in csv.DictReader(stream) if item["rule_id"] == "advisory.os-identity-review"]
     assert len(host_rows) == 2 and all(not item["port"] and not item["protocol"] for item in host_rows)
     assert "Host-wide" in Path(result["reports"]["html"]).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("width", [80, 140])
+def test_terminal_fills_width_and_keeps_rule_ids_on_one_line(tmp_path, monkeypatch, capsys, width):
+    monkeypatch.setenv("COLUMNS", str(width))
+    monkeypatch.setenv("NO_COLOR", "1")
+    files = ReportFiles(*(tmp_path / f"report.{extension}" for extension in ("json", "csv", "html")))
+    longest_product = "Example product with an excessively descriptive release name " * 3
+    cve_id = "CVE-2099-1234567890123456789"
+    os_rule = "advisory.os-identity-review"
+    findings = [
+        ReportFinding(ip_address("198.51.100.22"), 8443, "tcp", cve_id, cve_id, Severity.HIGH,
+                      (), "Verify build", product=longest_product),
+        ReportFinding(ip_address("2001:db8:1234:5678:9abc:def0:1234:5678"), None, None, os_rule,
+                      "OS review", Severity.INFO, (), "Verify build", review_reason="OS CPE"),
+    ]
+    print_summary(files, findings, exposure=Exposure.INTERNAL)
+    table = capsys.readouterr().out.split("Top findings\n", 1)[1].split("Reports\n", 1)[0]
+    assert max(map(len, table.splitlines())) == Console().width
+    assert any(cve_id in line and "Confirmed" in line for line in table.splitlines())
+    assert any(os_rule in line and "Review" in line for line in table.splitlines())
+    assert "Needs review" not in table
+    assert longest_product not in table and "..." in table
+
+
+def test_terminal_rolls_up_cves_and_identity_reviews_before_selecting_top_rows(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("COLUMNS", "100")
+    monkeypatch.setenv("NO_COLOR", "1")
+    files = ReportFiles(*(tmp_path / f"report.{extension}" for extension in ("json", "csv", "html")))
+    asset = ip_address("192.0.2.244")
+    other = ip_address("198.51.100.244")
+    cve_group = [
+        ReportFinding(
+            asset, 53, "udp", f"CVE-2099-{number}", "Example advisory",
+            Severity.HIGH if number == 1000 else Severity.MEDIUM, (), "Verify build",
+            review_reason=None if number == 1000 else "Check applicability",
+            cpe_name="cpe:2.3:a:example:dnsmasq:2.83:*:*:*:*:*:*:*", product="dnsmasq", version="2.83",
+        )
+        for number in range(1000, 1006)
+    ]
+    identity_rule = "advisory.identity-review"
+    identity_group = [
+        ReportFinding(asset, port, "tcp", identity_rule, "Identity review", None, (), "Verify product",
+                      review_reason="Missing version", product="nginx" if port != 631 else "NGINX")
+        for port in (443, 631, 80, 443)
+    ]
+    separate_rows = [
+        ReportFinding(asset, 53, "udp", "CVE-2099-1100", "Another version", Severity.LOW, (), "Verify build",
+                      product="dnsmasq", version="2.84"),
+        ReportFinding(other, 80, "tcp", identity_rule, "Identity review", None, (), "Verify product",
+                      review_reason="Missing version", product="nginx"),
+        ReportFinding(asset, 8080, "tcp", identity_rule, "Unidentified service", None, (), "Verify product",
+                      review_reason="Unknown product"),
+    ]
+    print_summary(files, [*cve_group, *identity_group, *separate_rows], exposure=Exposure.INTERNAL)
+    summary = capsys.readouterr().out
+    table = summary.split("Top findings\n", 1)[1].split("Reports\n", 1)[0]
+    lines = table.splitlines()
+    cve_line, = [line for line in lines if "6 CVEs (1 confirmed)" in line]
+    assert all(value in cve_line for value in ("dnsmasq 2.83", "High", "Review", "udp/53"))
+    assert all(item.rule_id not in table for item in cve_group)
+    nginx_line, = [line for line in lines if "tcp/80,443,631" in line]
+    assert all(value in nginx_line for value in (str(asset), "nginx", identity_rule, "Review"))
+    assert "dnsmasq 2.84" in table and "CVE-2099-1100" in table
+    assert any(str(other) in line and identity_rule in line for line in lines)
+    assert any("tcp/8080" in line and identity_rule in line for line in lines)
+    assert "Showing 10" not in summary

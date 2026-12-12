@@ -15,6 +15,7 @@ from uuid import uuid4
 
 from jinja2 import Environment, StrictUndefined
 from rich import box
+from rich.cells import cell_len, set_cell_size
 from rich.console import Console
 from rich.table import Table
 from rich.text import Text
@@ -123,6 +124,16 @@ class ReportFiles:
         return {"json": str(self.json), "csv": str(self.csv), "html": str(self.html)}
 
 
+@dataclass(frozen=True, slots=True)
+class _TerminalRow:
+    ip: str
+    ports: str
+    product: str
+    rule: str
+    severity: str
+    status: str
+
+
 def print_summary(files: ReportFiles, findings: Iterable[ReportFinding], *, exposure: Exposure) -> None:
     """Display a compact assessment summary with Rich."""
     console = Console()
@@ -131,37 +142,110 @@ def print_summary(files: ReportFiles, findings: Iterable[ReportFinding], *, expo
     counts = Table(box=box.SIMPLE_HEAD)
     counts.add_column("Severity")
     counts.add_column("Confirmed", justify="right")
-    counts.add_column("Needs review", justify="right")
+    counts.add_column("Review", justify="right")
     for severity, count in _counts(items).items():
         counts.add_row(Text(severity, style=_SEVERITY_STYLES.get(severity, "")), str(count["confirmed"]), str(count["review"]))
     console.print(counts)
 
     if items:
+        rows = _terminal_rows(items)
         console.print(Text("Top findings", style="bold"))
-        top = Table(box=None, collapse_padding=True, pad_edge=False)
-        top.add_column("IP", overflow="fold", min_width=min(15, max(len(item["ip"]) for item in items[:10])))
-        top.add_column("Port", no_wrap=True)
-        top.add_column("Product", no_wrap=True, overflow="ellipsis", max_width=max(12, console.width // 4))
-        top.add_column("Rule / CVE", overflow="fold", min_width=12)
-        top.add_column("Severity", no_wrap=True)
-        status_width = 12 if any(item["review_reason"] for item in items[:10]) else 9
-        top.add_column("Status", no_wrap=True, min_width=status_width)
-        for item in items[:10]:
-            port = f"{item['protocol']}/{item['port']}" if item["port"] is not None else "Host"
-            product = " ".join(value for value in (item["product"], item["version"]) if value) or "-"
-            top.add_row(
-                _terminal_text(item["ip"]), _terminal_text(port), _terminal_text(product),
-                _terminal_text(item["rule_id"]), Text(item["severity"], style=_SEVERITY_STYLES.get(item["severity"], "")),
-                Text("Needs review" if item["review_reason"] else "Confirmed"),
-            )
-        console.print(top)
-        if len(items) > 10:
-            console.print(f"Showing 10 of {len(items)} findings. See the reports for the full list.")
+        console.print(_terminal_table(rows[:10], console.width))
+        if len(rows) > 10:
+            console.print(f"Showing 10 of {len(rows)} rows. See the reports for the full list.")
     else:
         console.print("No findings were generated.")
     console.print(Text("Reports", style="bold"))
     for name, path in files.as_dict().items():
         console.print(Text.assemble((f"  {name.upper()}  ", "bold"), _terminal_text(path)), soft_wrap=True)
+
+
+def _terminal_rows(items: list[dict]) -> list[_TerminalRow]:
+    groups: dict[tuple[str, ...], list[dict]] = defaultdict(list)
+    for item in items:
+        key = _terminal_group_key(item)
+        if key is not None:
+            groups[key].append(item)
+
+    rows = []
+    shown = set()
+    for item in items:
+        key = _terminal_group_key(item)
+        if key is not None:
+            if key in shown:
+                continue
+            shown.add(key)
+        members = groups[key] if key is not None else [item]
+        rule = item["rule_id"]
+        product = _product_caption(item)
+        if len(members) > 1:
+            if rule == "advisory.identity-review":
+                product = item["product"]
+            else:
+                count = len({member["rule_id"] for member in members})
+                confirmed = len({member["rule_id"] for member in members if not member["review_reason"]})
+                rule = f"{count} {'CVE' if count == 1 else 'CVEs'} ({confirmed} confirmed)"
+        rows.append(_TerminalRow(
+            ip=item["ip"],
+            ports=_terminal_ports(members),
+            product=product,
+            rule=rule,
+            severity=item["severity"],
+            status="Review" if any(member["review_reason"] for member in members) else "Confirmed",
+        ))
+    return rows
+
+
+def _terminal_group_key(item: dict) -> tuple[str, ...] | None:
+    if item["rule_id"] == "advisory.identity-review" and item["product"]:
+        product = " ".join(item["product"].split()).casefold()
+        return item["ip"], "identity-review", product
+    return _group_key(item)
+
+
+def _terminal_ports(members: list[dict]) -> str:
+    ports_by_protocol = defaultdict(set)
+    for item in members:
+        if item["port"] is not None:
+            ports_by_protocol[item["protocol"]].add(item["port"])
+    return " ".join(
+        f"{protocol}/" + ",".join(str(port) for port in sorted(ports))
+        for protocol, ports in sorted(ports_by_protocol.items())
+    ) or "Host"
+
+
+def _terminal_table(rows: list[_TerminalRow], console_width: int) -> Table:
+    rule_width = max(len("Rule / CVE"), *(len(row.rule) for row in rows))
+    status_width = max(len("Status"), *(len(row.status) for row in rows))
+    ip_width = min(max(len("IP"), *(len(row.ip) for row in rows)), max(15, console_width // 5))
+    port_width = min(max(len("Port"), *(len(row.ports) for row in rows)), max(12, console_width // 5))
+    # Reserve the identifier, severity, status, Product heading, and five column gaps.
+    endpoint_width = console_width - rule_width - status_width - len("Severity") - len("Product") - 5
+    ipv4_width = max((len(row.ip) for row in rows if ":" not in row.ip), default=0)
+    min_ip_width = min(ip_width, max(8, ipv4_width))
+    ip_width = min(ip_width, max(min_ip_width, endpoint_width - port_width))
+    port_width = min(port_width, max(len("Port"), endpoint_width - ip_width))
+    ip_width = min(ip_width, max(len("IP"), endpoint_width - port_width))
+    product_width = max(len("Product"), len("Product") + endpoint_width - ip_width - port_width)
+
+    table = Table(box=None, expand=True, collapse_padding=True, pad_edge=False)
+    table.add_column("IP", width=ip_width, overflow="fold")
+    table.add_column("Port", width=port_width, overflow="fold")
+    table.add_column("Product", width=product_width, no_wrap=True)
+    table.add_column("Rule / CVE", width=rule_width, no_wrap=True)
+    table.add_column("Severity", width=len("Severity"), no_wrap=True)
+    table.add_column("Status", width=status_width, no_wrap=True)
+    for row in rows:
+        ports = row.ports if len(row.ports) <= port_width else row.ports.replace(",", ", ")
+        product = _terminal_text(row.product)
+        if cell_len(product.plain) > product_width:
+            product = Text(set_cell_size(product.plain, product_width - 3).rstrip() + "...")
+        table.add_row(
+            _terminal_text(row.ip), _terminal_text(ports), product,
+            _terminal_text(row.rule), Text(row.severity, style=_SEVERITY_STYLES.get(row.severity, "")),
+            Text(row.status),
+        )
+    return table
 
 
 def _terminal_text(value: str) -> Text:
@@ -283,6 +367,13 @@ def _group_key(item: dict) -> tuple[str, ...] | None:
     return None
 
 
+def _product_caption(item: dict) -> str:
+    cpe = _application_cpe(item["cpe_name"])
+    product = item["product"] or (cpe[1].replace("_", " ") if cpe else "")
+    version = item["version"] or (cpe[2] if cpe else "")
+    return " ".join(value for value in (product, version) if value) or "-"
+
+
 def _advisory_groups(items: list[dict]) -> dict[tuple[str, ...], dict]:
     by_product: dict[tuple[str, ...], list[dict]] = defaultdict(list)
     for item in items:
@@ -295,14 +386,11 @@ def _advisory_groups(items: list[dict]) -> dict[tuple[str, ...], dict]:
         if len(findings) < 2:
             continue
         first = findings[0]
-        cpe = _application_cpe(first["cpe_name"])
-        product = first["product"] or (cpe[1].replace("_", " ") if cpe else "Application")
-        version = first["version"] or (cpe[2] if cpe else "")
         endpoints = {_endpoint_label(item) for item in findings}
         confirmed = [item for item in findings if not item["review_reason"]]
         review = [item for item in findings if item["review_reason"]]
         groups[key] = {
-            "title": f"{product} {version}".strip(),
+            "title": _product_caption(first),
             "cve_count": len({item["rule_id"] for item in findings}),
             "endpoint": next(iter(endpoints)) if len(endpoints) == 1 else f"{first['ip']} · {len(endpoints)} endpoints",
             "severity": first["severity"],
