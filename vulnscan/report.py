@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import csv
 import json
+import os
+import sys
 from collections import defaultdict
 from collections.abc import Iterable
 from contextlib import suppress
@@ -143,12 +145,26 @@ class _TerminalRow:
     compact_rule: str
 
 
-def print_summary(files: ReportFiles, findings: Iterable[ReportFinding], *, exposure: Exposure) -> None:
+def print_summary(
+    files: ReportFiles, findings: Iterable[ReportFinding], *, exposure: Exposure, width: int | None = None
+) -> None:
     """Display a compact assessment summary with Rich."""
-    console = Console()
+    console = Console(
+        width=width if width is not None else _terminal_width(),
+        height=24,
+        color_system=None,
+        no_color=True,
+        legacy_windows=False,
+        force_terminal=False,
+        force_interactive=False,
+        force_jupyter=False,
+        markup=False,
+        emoji=False,
+        highlight=False,
+    )
     items = sorted((finding.as_dict() for finding in findings), key=_risk_order)
     console.print(Text(f"Assessment summary ({exposure.value} exposure)", style="bold"))
-    counts = Table(box=box.SIMPLE_HEAD)
+    counts = Table(box=box.ASCII)
     counts.add_column("Severity")
     counts.add_column("Confirmed", justify="right")
     counts.add_column("Review", justify="right")
@@ -167,6 +183,14 @@ def print_summary(files: ReportFiles, findings: Iterable[ReportFinding], *, expo
     console.print(Text("Reports", style="bold"))
     for name, path in files.as_dict().items():
         console.print(Text.assemble((f"  {name.upper()}  ", "bold"), _terminal_text(path)), soft_wrap=True)
+
+
+def _terminal_width() -> int:
+    """Measure stdout directly, using a fixed width for redirected output."""
+    try:
+        return os.get_terminal_size(sys.stdout.fileno()).columns or 80
+    except (AttributeError, OSError, ValueError):
+        return 80
 
 
 def _terminal_rows(items: list[dict]) -> list[_TerminalRow]:

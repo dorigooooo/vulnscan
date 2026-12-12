@@ -1,21 +1,18 @@
 import csv
 import json
-import re
 from ipaddress import ip_address
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-from rich.console import Console
 
-from vulnscan import cli
+from vulnscan import cli, report
 from vulnscan.report import ReportFiles, ReportFinding, print_summary
 from vulnscan.services import Exposure, Severity
 
 
 def test_default_summary_is_compact_and_json_stdout_keeps_every_finding(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("COLUMNS", "140")
-    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setattr(report, "_terminal_width", lambda: 140)
     inventory = tmp_path / "inventory.json"
     inventory.write_text(json.dumps({"hosts": [
         {"ip": f"192.0.2.{number}", "services": [
@@ -28,10 +25,10 @@ def test_default_summary_is_compact_and_json_stdout_keeps_every_finding(tmp_path
     summary = capsys.readouterr().out
     assert "Assessment summary (internal exposure)" in summary
     assert "Confirmed" in summary and "Review" in summary
-    assert re.search(r"High\s+12\s+0", summary)
-    assert "Top findings" in summary and "Rule / CVE" in summary and "Product" in summary
-    assert "service.telnet" in summary and "[bold]Example" in summary and "\x1b" not in summary
-    assert "192.0.2.110" in summary and "192.0.2.111" not in summary
+    assert any(line.replace("|", " ").split() == ["High", "12", "0"] for line in summary.splitlines()), summary
+    assert "Top findings" in summary and "Rule / CVE" in summary and "Product" in summary, summary
+    assert "service.telnet" in summary and "[bold]Example" in summary and "\x1b" not in summary, summary
+    assert "192.0.2.110" in summary and "192.0.2.111" not in summary, summary
     assert "Showing 10 of 12 rows" in summary
     assert all(f".{extension}" in summary for extension in ("json", "csv", "html"))
     assert '"findings":' not in summary and "Disable Telnet" not in summary
@@ -43,10 +40,10 @@ def test_default_summary_is_compact_and_json_stdout_keeps_every_finding(tmp_path
     assert "Disable Telnet" in document["findings"][0]["remediation"]
     assert all(Path(path).is_file() for path in document["reports"].values())
 
-    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setattr(report, "_terminal_width", lambda: 80)
     assert cli.main(args) == 0
     narrow_table = capsys.readouterr().out.split("Top findings", 1)[1].split("Reports", 1)[0]
-    assert "Confirmed" in narrow_table and "192.0.2.101" in narrow_table
+    assert "Confirmed" in narrow_table and "192.0.2.101" in narrow_table, narrow_table
 
 
 def test_os_cpes_are_one_host_wide_info_review_per_host(tmp_path, monkeypatch, capsys):
@@ -89,9 +86,7 @@ def test_os_cpes_are_one_host_wide_info_review_per_host(tmp_path, monkeypatch, c
 
 
 @pytest.mark.parametrize("width", [80, 140])
-def test_terminal_fills_width_and_keeps_rule_ids_on_one_line(tmp_path, monkeypatch, capsys, width):
-    monkeypatch.setenv("COLUMNS", str(width))
-    monkeypatch.setenv("NO_COLOR", "1")
+def test_terminal_fills_width_and_keeps_rule_ids_on_one_line(tmp_path, capsys, width):
     files = ReportFiles(*(tmp_path / f"report.{extension}" for extension in ("json", "csv", "html")))
     longest_product = "Example product with an excessively descriptive release name " * 3
     cve_id = "CVE-2099-1234567890123456789"
@@ -102,20 +97,18 @@ def test_terminal_fills_width_and_keeps_rule_ids_on_one_line(tmp_path, monkeypat
         ReportFinding(ip_address("2001:db8:1234:5678:9abc:def0:1234:5678"), None, None, os_rule,
                       "OS review", Severity.INFO, (), "Verify build", review_reason="OS CPE"),
     ]
-    print_summary(files, findings, exposure=Exposure.INTERNAL)
+    print_summary(files, findings, exposure=Exposure.INTERNAL, width=width)
     table = capsys.readouterr().out.split("Top findings\n", 1)[1].split("Reports\n", 1)[0]
-    assert max(map(len, table.splitlines())) == Console().width
-    assert any(cve_id in line and "Confirmed" in line for line in table.splitlines())
-    assert any("255.255.255.255" in line and "tcp/65535" in line for line in table.splitlines())
-    assert any("OS identity" in line and "Review" in line for line in table.splitlines())
-    assert os_rule not in table
-    assert "Needs review" not in table
-    assert longest_product not in table and "..." in table
+    lines = table.splitlines()
+    assert max(map(len, lines)) == width, table
+    assert any(cve_id in line and "Confirmed" in line for line in lines), table
+    assert any("255.255.255.255" in line and "tcp/65535" in line for line in lines), table
+    assert any("OS identity" in line and "Review" in line for line in lines), table
+    assert os_rule not in table and "Needs review" not in table, table
+    assert longest_product.rstrip() not in table and "Example" in table, table
 
 
-def test_terminal_rolls_up_cves_and_identity_reviews_before_selecting_top_rows(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("COLUMNS", "100")
-    monkeypatch.setenv("NO_COLOR", "1")
+def test_terminal_rolls_up_cves_and_identity_reviews_before_selecting_top_rows(tmp_path, capsys):
     files = ReportFiles(*(tmp_path / f"report.{extension}" for extension in ("json", "csv", "html")))
     asset = ip_address("192.0.2.244")
     other = ip_address("198.51.100.244")
@@ -142,25 +135,26 @@ def test_terminal_rolls_up_cves_and_identity_reviews_before_selecting_top_rows(t
         ReportFinding(asset, 8080, "tcp", identity_rule, "Unidentified service", None, (), "Verify product",
                       review_reason="Unknown product"),
     ]
-    print_summary(files, [*cve_group, *identity_group, *separate_rows], exposure=Exposure.INTERNAL)
+    print_summary(files, [*cve_group, *identity_group, *separate_rows], exposure=Exposure.INTERNAL, width=100)
     summary = capsys.readouterr().out
     table = summary.split("Top findings\n", 1)[1].split("Reports\n", 1)[0]
     lines = table.splitlines()
-    cve_line, = [line for line in lines if "6 CVEs (1 confirmed)" in line]
-    assert all(value in cve_line for value in ("dnsmasq 2.83", "High", "Confirmed", "udp/53"))
-    assert all(item.rule_id not in table for item in cve_group)
-    nginx_line, = [line for line in lines if "tcp/80 +2" in line]
-    assert all(value in nginx_line for value in (str(asset), "nginx", "Identity review", "Review"))
-    assert "dnsmasq 2.84" in table and "CVE-2099-1100" in table
-    assert any(str(other) in line and "Identity review" in line for line in lines)
-    assert any("tcp/8080" in line and "Identity review" in line for line in lines)
-    assert "Showing 10" not in summary
+    cve_lines = [line for line in lines if "6 CVEs (1 confirmed)" in line]
+    assert len(cve_lines) == 1 and all(value in cve_lines[0] for value in ("dnsmasq 2.83", "High", "Confirmed", "udp/53")), table
+    assert all(item.rule_id not in table for item in cve_group), table
+    nginx_lines = [line for line in lines if "tcp/80 +2" in line]
+    assert len(nginx_lines) == 1 and all(value in nginx_lines[0] for value in (str(asset), "nginx", "Identity review", "Review")), table
+    assert "dnsmasq 2.84" in table and "CVE-2099-1100" in table, table
+    assert any(str(other) in line and "Identity review" in line for line in lines), table
+    assert any("tcp/8080" in line and "Identity review" in line for line in lines), table
+    assert "Showing 10" not in summary, table
 
 
 @pytest.mark.parametrize("width", [24, 40, 55, 69, 70, 80, 100, 140])
 def test_real_world_grouped_rows_prioritize_products_across_widths(tmp_path, monkeypatch, capsys, width):
-    monkeypatch.setenv("COLUMNS", str(width))
-    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("COLUMNS", "34")
+    monkeypatch.setenv("TERM", "dumb")
+    monkeypatch.setenv("FORCE_COLOR", "3")
     files = ReportFiles(*(tmp_path / f"report.{extension}" for extension in ("json", "csv", "html")))
     findings = [
         ReportFinding(
@@ -180,16 +174,17 @@ def test_real_world_grouped_rows_prioritize_products_across_widths(tmp_path, mon
         ip_address("10.0.0.244"), 443, "tcp", "http.missing-hsts", "HSTS missing",
         Severity.LOW, (), "Set HSTS", product="nginx",
     ))
-    print_summary(files, findings, exposure=Exposure.INTERNAL)
+    print_summary(files, findings, exposure=Exposure.INTERNAL, width=width)
     table = capsys.readouterr().out.split("Top findings\n", 1)[1].split("Reports\n", 1)[0]
     lines = table.splitlines()
-    assert max(map(len, lines)) == Console().width
+    assert max(map(len, lines)) == width and "\x1b" not in table, table
     for value in ("dnsmasq 2.83", "10.0.0.1", "tcp/53", "6 CVEs", "Confirmed", "http.missing-hsts",
                   "10.0.0.244", "tcp/80 +2", "nginx", "Identity review", "Review"):
-        assert any(value in line for line in lines)
+        assert any(value in line for line in lines), table
     if width == 70:
-        _, dnsmasq, hsts, nginx = lines
-        assert all(value in dnsmasq for value in ("10.0.0.1", "tcp/53", "dnsmasq 2.83", "6 CVEs", "High Confirmed"))
-        assert "http.missing-hsts" in hsts
-        assert all(value in nginx for value in ("10.0.0.244", "tcp/80 +2", "nginx", "Identity review", "Unrated Review"))
-    assert "advisory.identity-review" not in table
+        assert any(all(value in line for value in ("10.0.0.1", "tcp/53", "dnsmasq 2.83", "6 CVEs", "High", "Confirmed"))
+                   for line in lines), table
+        assert any("10.0.0.244" in line and "http.missing-hsts" in line for line in lines), table
+        assert any(all(value in line for value in ("10.0.0.244", "tcp/80 +2", "nginx", "Identity review", "Unrated", "Review"))
+                   for line in lines), table
+    assert "advisory.identity-review" not in table, table
