@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from ipaddress import ip_address
 from math import isfinite
 from pathlib import Path
@@ -36,6 +37,9 @@ _PORT_STATES = {
 }
 _MAX_INPUT_BYTES = 64 * 1024 * 1024
 _MAC = re.compile(r"(?:[0-9a-f]{12}|[0-9a-f]{2}(?::[0-9a-f]{2}){5}|[0-9a-f]{2}(?:-[0-9a-f]{2}){5})", re.I)
+_NMAP_FLAGS = {"-sS", "-sT", "-sU", "-sV", "-sC", "-Pn", "-sn", "-n", "-6", "--open", "--version-light", "--version-all"}
+_PORT_SPEC = re.compile(r"(?:[TUSP]:)?\d+(?:-\d+)?(?:,(?:[TUSP]:)?\d+(?:-\d+)?)*")
+_SCRIPTS = {"ssl-cert", "ssl-enum-ciphers", "http-headers", "http-title"}
 
 
 class InventoryError(ValueError):
@@ -108,14 +112,11 @@ class Inventory:
     source: Path
     hosts: tuple[HostEvidence, ...]
     warnings: tuple[str, ...] = ()
+    nmap_options: tuple[str, ...] = ()
 
     def in_scope(self, scope: TargetScope) -> Inventory:
         """Select host observations by primary IP while retaining import warnings."""
-        return Inventory(
-            source=self.source,
-            hosts=tuple(host for host in self.hosts if scope.contains(host.ip)),
-            warnings=self.warnings,
-        )
+        return replace(self, hosts=tuple(host for host in self.hosts if scope.contains(host.ip)))
 
 
 def load_inventory(path: str | Path) -> Inventory:
@@ -134,8 +135,10 @@ def load_inventory(path: str | Path) -> Inventory:
         raise InventoryError(f"{source}: cannot read inventory: {exc}") from exc
 
     try:
-        records = _json_records(content) if suffix == ".json" else _nmap_records(content)
-        return _import_records(source, records)
+        if suffix == ".json":
+            return _import_records(source, _json_records(content))
+        root = parse_scan_xml(content)
+        return replace(_import_records(source, _nmap_records(root)), nmap_options=_nmap_options(root))
     except (ValueError, RecursionError) as exc:
         raise InventoryError(f"{source}: invalid inventory document: {exc}") from exc
 
@@ -152,8 +155,7 @@ def _finite_float(value: str) -> float:
     return parsed
 
 
-def _nmap_records(content: str) -> Iterator[object]:
-    root = parse_scan_xml(content)
+def _nmap_records(root: Element) -> Iterator[object]:
     if root.tag != "nmaprun":
         raise InventoryError("expected an nmaprun root element")
     for host in root.findall("host"):
@@ -171,6 +173,29 @@ def _nmap_records(content: str) -> Iterator[object]:
             "services": [_nmap_service(port) for port in host.findall("ports/port")],
             "device": recorded_device(mac.get("addr"), mac.get("vendor")) if mac is not None else None,
         }
+
+
+def _nmap_options(root: Element) -> tuple[str, ...]:
+    """Keep coverage-relevant options and omit raw arguments and credentials."""
+    try:
+        tokens = shlex.split(root.get("args", ""))
+    except ValueError:
+        tokens = []
+    options = {token for token in tokens if token in _NMAP_FLAGS}
+    for index, token in enumerate(tokens):
+        following = tokens[index + 1] if index + 1 < len(tokens) else ""
+        if token.startswith("-p") and not token.startswith("--"):
+            ports = token[2:] or following
+            if len(ports) <= 512 and _PORT_SPEC.fullmatch(ports):
+                options.add(f"-p {ports}")
+        if token == "--top-ports" or token.startswith("--top-ports="):
+            count = token.partition("=")[2] or following
+            if re.fullmatch(r"[0-9]{1,5}", count):
+                options.add(f"--top-ports {count}")
+        if token == "--script" or token.startswith("--script="):
+            names = (token.partition("=")[2] or following).split(",")
+            options.update(f"--script {name}" for name in names if name in _SCRIPTS)
+    return tuple(sorted(options))
 
 
 def _nmap_service(port: Element) -> dict[str, object]:

@@ -45,6 +45,7 @@ class _Snapshot:
     hosts: set[str]
     ports: dict[_Endpoint, list[dict]]
     findings: dict[tuple[_Endpoint, str], dict]
+    collection: dict[str, object]
 
     def states(self, endpoint: _Endpoint) -> list[str]:
         return sorted({service["state"] for service in self.ports.get(endpoint, [])})
@@ -78,8 +79,14 @@ def _compare_snapshots(old: _Snapshot, new: _Snapshot) -> dict[str, object]:
         notes.append(f"Exposure changed from {old.exposure} to {new.exposure}. Port and finding transitions are unverified.")
     if old.advisory_lookup_enabled != new.advisory_lookup_enabled:
         notes.append("Advisory lookup coverage differs between the reports.")
-    new_ports, closed_ports, port_coverage = _compare_ports(old, new, same_exposure)
-    new_findings, fixed_findings, finding_coverage, changed_findings = _compare_findings(old, new, same_exposure)
+    context_changes = [
+        label for key, label in (("vantage", "Collection vantage"), ("scope", "Collection scope"), ("nmap_options", "Recorded Nmap options"))
+        if old.collection.get(key) != new.collection.get(key)
+    ]
+    notes.extend(f"{label} differs between the reports. Port and finding transitions are unverified." for label in context_changes)
+    comparable = same_exposure and not context_changes
+    new_ports, closed_ports, port_coverage = _compare_ports(old, new, comparable)
+    new_findings, fixed_findings, finding_coverage, changed_findings = _compare_findings(old, new, comparable)
     return {
         "old_report": str(old.path),
         "new_report": str(new.path),
@@ -121,9 +128,12 @@ def report_snapshot(report: object, path: Path) -> _Snapshot:
         advisory_enabled = report.get("advisory_lookup_enabled")
         if advisory_enabled is not None and type(advisory_enabled) is not bool:
             raise DiffError("advisory_lookup_enabled must be a boolean")
+        collection = report.get("collection")
+        if collection is not None and not isinstance(collection, dict):
+            raise DiffError("collection must be an object")
     except (OSError, ValueError, RecursionError, OverflowError) as exc:
         raise DiffError(f"{path}: {exc}") from exc
-    return _Snapshot(path, generated_at, exposure, advisory_enabled, hosts, ports, findings)
+    return _Snapshot(path, generated_at, exposure, advisory_enabled, hosts, ports, findings, collection or {})
 
 
 def _report_time(value: object) -> datetime:

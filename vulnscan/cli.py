@@ -12,6 +12,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from ipaddress import ip_address
 
+from .collection import CollectionContext
 from .coverage import AdvisoryCoverage
 from .devices import enrich_devices
 from .diff import DiffError, compare_reports
@@ -45,6 +46,7 @@ def main(argv: Sequence[str] | None = None) -> int:
   vulnscan scan.xml --json-stdout
   vulnscan scan.xml --triage-file local-triage.json
   vulnscan scan.xml --devices asset-export.csv
+  vulnscan scan.xml --vantage "Lab management VLAN"
   vulnscan serve --reports-dir reports
   vulnscan --diff old.json new.json""",
     )
@@ -74,6 +76,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--output", help="Report directory (default: reports)")
     parser.add_argument("--devices", help="Merge a local Advanced IP Scanner CSV export")
+    parser.add_argument("--vantage", help="Record the collection vantage point for report comparisons")
     parser.add_argument("--triage-file", help="Local JSON triage decisions (default: ~/.vulnscan/triage.json, if present)")
     parser.add_argument(
         "--no-advisories", action="store_true", help="Run local configuration and TLS checks only"
@@ -86,7 +89,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.inventory is not None or any((
             args.scope, args.targets_file is not None, args.exclude, args.force,
             args.exposure is not None, args.output is not None, args.no_advisories, args.json_stdout,
-            args.triage_file is not None, args.devices is not None,
+            args.triage_file is not None, args.devices is not None, args.vantage is not None,
         )):
             parser.error("--diff takes two report paths and cannot be combined with inventory assessment options")
         try:
@@ -102,12 +105,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     exposure = args.exposure if args.exposure is not None else Exposure.INTERNAL
     try:
         inventory = enrich_devices(load_inventory(args.inventory), args.devices)
-        inventory = _filter_inventory(inventory, args.scope, args.targets_file, args.exclude, args.force)
+        inventory, scope_label = _filter_inventory(inventory, args.scope, args.targets_file, args.exclude, args.force)
         decisions = load_triage(args.triage_file)
     except ValueError as exc:
         parser.error(str(exc))
 
     assessment_time = datetime.now(UTC)
+    collection = CollectionContext(scope_label, args.vantage.strip() or None if args.vantage else None, inventory.nmap_options)
     findings = [
         ReportFinding.from_configuration(finding)
         for host in inventory.hosts
@@ -145,6 +149,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             kev_catalog=catalog,
             warnings=warnings,
             advisory_coverage=coverage,
+            collection=collection,
         )
     except (OSError, ValueError) as exc:
         parser.error(f"Could not write reports: {exc}")
@@ -193,18 +198,16 @@ def _filter_inventory(
     targets_file: str | None,
     excludes: Sequence[str],
     force: bool,
-) -> Inventory:
+) -> tuple[Inventory, str]:
     if includes or targets_file is not None:
         scope = parse_scope(includes, targets_file=targets_file, exclude=excludes, force=force)
-        return inventory.in_scope(scope)
+        return inventory.in_scope(scope), ", ".join(scope.address_ranges) or "Empty scope"
     if excludes:
         excluded = parse_scope(excludes, force=True)
-        return Inventory(
-            inventory.source,
-            tuple(host for host in inventory.hosts if not excluded.contains(host.ip)),
-            inventory.warnings,
+        return replace(inventory, hosts=tuple(host for host in inventory.hosts if not excluded.contains(host.ip))), (
+            "All imported hosts excluding " + ", ".join(excluded.address_ranges)
         )
-    return inventory
+    return inventory, "All imported hosts"
 
 
 def _inventory_services(inventory: Inventory) -> Iterator[tuple[HostEvidence, ServiceEvidence]]:

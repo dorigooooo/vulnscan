@@ -22,6 +22,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
+from .collection import CollectionContext
 from .coverage import COVERAGE_STATES, AdvisoryCoverage, endpoint_coverage
 from .inventory import HostEvidence, Inventory, ServiceEvidence, Transport
 from .kev import KevCatalog
@@ -382,6 +383,7 @@ def write_reports(
     kev_catalog: KevCatalog | None = None,
     warnings: Iterable[str] = (),
     advisory_coverage: Iterable[AdvisoryCoverage] = (),
+    collection: CollectionContext | None = None,
 ) -> ReportFiles:
     """Write all three formats with the same UTC timestamp and return their paths."""
     generated_at = generated_at if generated_at is not None else datetime.now(UTC)
@@ -403,6 +405,7 @@ def write_reports(
         "hosts": hosts,
         "findings": items,
         "advisory_coverage": [asdict(item) for item in coverage],
+        "collection": asdict(collection) if collection is not None else None,
     }
     active = [item for item in items if item["triage"] is None]
     sections, top_risks = report_views(hosts, items)
@@ -669,6 +672,9 @@ _HTML = _JINJA.from_string("""<!doctype html>
   <h1>Vulnerability assessment</h1>
   <p>{{ report.generated_at }} · {{ report.exposure | capitalize }} exposure</p>
   <p>Inventory <code>{{ report.inventory_source }}</code></p>
+  {% if report.collection %}<p>Scope {{ report.collection.scope }}{% if report.collection.vantage %} · Vantage {{ report.collection.vantage }}{% endif %}</p>
+    {% if report.collection.nmap_options %}<p>Recorded Nmap options <code>{{ report.collection.nmap_options | join(' ') }}</code></p>{% endif %}
+  {% endif %}
 </header>
 <main>
   <section class="panel" aria-labelledby="executive-summary">

@@ -26,6 +26,15 @@ class TargetScope:
     _ipv6: _FamilyRanges
 
     @property
+    def address_ranges(self) -> tuple[str, ...]:
+        """Return canonical inclusive ranges without enumerating addresses."""
+        return tuple(
+            str(address(start)) if start == end else f"{address(start)}-{address(end)}"
+            for address, ranges in ((IPv4Address, self._ipv4), (IPv6Address, self._ipv6))
+            for start, end in ranges
+        )
+
+    @property
     def address_count(self) -> int:
         """Return the number of distinct addresses after exclusions."""
         return sum(

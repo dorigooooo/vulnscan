@@ -50,7 +50,7 @@ Use `--no-advisories` for configuration and TLS checks without NVD or KEV reques
    ```
 
 3. Open the `.html` file listed in the terminal summary. The default output directory is `reports/`. The companion JSON preserves the imported evidence and findings, and the CSV contains one row per finding. Use `--json-stdout` to print the full findings and report paths as JSON for a script.
-4. Import a later collection from the same vantage point and with the same scope. Substitute the two generated report paths, oldest first.
+4. Import a later collection from the same vantage point and with the same scope. Use `--vantage "Lab management VLAN"` on both imports to record the collection point. Reports record the selected scope and a limited set of coverage-relevant Nmap options. The diff flags changes to these fields. Substitute the two generated report paths, oldest first.
 
    ```text
    vulnscan --diff old.json new.json
