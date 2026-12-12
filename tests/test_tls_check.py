@@ -75,7 +75,9 @@ class TlsSmokeTests(TestCase):
             path = Path(folder) / "inventory.json"
             path.write_text(json.dumps(document), encoding="utf-8")
             with redirect_stdout(StringIO()) as output:
-                self.assertEqual(main([str(path), "--exposure", "external"]), 0)
+                self.assertEqual(main([
+                    str(path), "--exposure", "external", "--output", str(Path(folder) / "reports"),
+                ]), 0)
         findings = json.loads(output.getvalue())["findings"]
         self.assertEqual({item["rule_id"] for item in findings}, {
             "tls.protocol.tls10", "tls.certificate.expired",

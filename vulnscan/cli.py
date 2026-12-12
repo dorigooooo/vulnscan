@@ -4,18 +4,21 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
-from collections.abc import Sequence
-from dataclasses import asdict
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 
-from .inventory import InventoryError, load_inventory
+from .inventory import HostEvidence, Inventory, InventoryError, ServiceEvidence, load_inventory
+from .kev import KevCatalog, KevError, load_kev
+from .report import ReportFinding, identity_evidence, write_reports
 from .services import Exposure, configuration_findings
 from .tls_check import tls_findings
+from .vulndb import CveMatch, NvdClient, NvdError, match_product
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Read a local inventory and print its configuration findings as JSON."""
+    """Assess an imported inventory and write JSON, CSV, and HTML reports."""
     parser = argparse.ArgumentParser(prog="vulnscan", description=__doc__)
     parser.add_argument("inventory", help="Local JSON or Nmap XML inventory file")
     parser.add_argument(
@@ -25,25 +28,121 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=Exposure.INTERNAL,
         help="Assessment context (default: internal)",
     )
+    parser.add_argument("--output", default="reports", help="Report directory (default: reports)")
+    parser.add_argument(
+        "--no-advisories", action="store_true", help="Run local configuration and TLS checks only"
+    )
     args = parser.parse_args(argv)
     try:
         inventory = load_inventory(args.inventory)
     except InventoryError as exc:
         parser.error(str(exc))
 
-    for warning in inventory.warnings:
-        print(f"{inventory.source}: {warning}", file=sys.stderr)
     assessment_time = datetime.now(UTC)
     findings = [
-        {**asdict(finding), "ip": str(finding.ip)}
+        ReportFinding.from_configuration(finding)
         for host in inventory.hosts
         for finding in (
             *configuration_findings(host, exposure=args.exposure),
             *tls_findings(host, exposure=args.exposure, as_of=assessment_time),
         )
     ]
-    print(json.dumps({"exposure": args.exposure, "findings": findings}, indent=2))
+    warnings: list[str] = []
+    catalog = None
+    if not args.no_advisories:
+        advisory_findings, catalog = _advisories(inventory, args.exposure, warnings)
+        findings.extend(advisory_findings)
+
+    for warning in (*inventory.warnings, *warnings):
+        print(f"{inventory.source}: {warning}", file=sys.stderr)
+    try:
+        files = write_reports(
+            inventory,
+            findings,
+            exposure=args.exposure,
+            output_dir=args.output,
+            generated_at=assessment_time,
+            advisory_lookup_enabled=not args.no_advisories,
+            kev_catalog=catalog,
+            warnings=warnings,
+        )
+    except (OSError, ValueError) as exc:
+        parser.error(f"Could not write reports: {exc}")
+    print(json.dumps({
+        "exposure": args.exposure,
+        "findings": [finding.as_dict() for finding in findings],
+        "reports": {"json": str(files.json), "csv": str(files.csv), "html": str(files.html)},
+    }, indent=2))
     return 0
+
+
+def _identified_services(inventory: Inventory) -> Iterator[tuple[HostEvidence, ServiceEvidence]]:
+    for host in inventory.hosts:
+        for service in host.services:
+            if service.state == "open" and (service.product or service.version or service.cpes):
+                yield host, service
+
+
+def _advisories(
+    inventory: Inventory, exposure: Exposure, warnings: list[str]
+) -> tuple[list[ReportFinding], KevCatalog | None]:
+    findings: list[ReportFinding] = []
+    matches: list[tuple[HostEvidence, ServiceEvidence, CveMatch]] = []
+    failed_cpes: set[str] = set()
+    client: NvdClient | None = None
+    for host, service in _identified_services(inventory):
+        product = match_product(service)
+        cpe_name = product.cpe_name
+        if cpe_name is None:
+            findings.append(_identity_review(host, service, exposure, product.review_reason))
+            continue
+        if cpe_name in failed_cpes:
+            continue
+        if client is None:
+            try:
+                client = NvdClient()
+            except (OSError, sqlite3.Error) as exc:
+                warnings.append(f"NVD lookups are unavailable: {exc}")
+                break
+        try:
+            result = client.lookup(service)
+        except (NvdError, OSError, sqlite3.Error) as exc:
+            failed_cpes.add(cpe_name)
+            warnings.append(f"NVD lookup incomplete for {cpe_name}: {exc}")
+            continue
+        if not result.advisories and product.review_reason:
+            findings.append(_identity_review(host, service, exposure, product.review_reason))
+        matches.extend((host, service, advisory) for advisory in result.advisories)
+
+    catalog = None
+    if matches:
+        try:
+            catalog = load_kev()
+        except (KevError, OSError, sqlite3.Error) as exc:
+            warnings.append(f"KEV cross-check unavailable: {exc}")
+        if catalog is not None and catalog.warning:
+            warnings.append(catalog.warning)
+    for host, service, advisory in matches:
+        if catalog is not None:
+            advisory = catalog.annotate(advisory)
+        findings.append(ReportFinding.from_advisory(host, service, advisory, exposure))
+    return findings, catalog
+
+
+def _identity_review(
+    host: HostEvidence, service: ServiceEvidence, exposure: Exposure, reason: str | None
+) -> ReportFinding:
+    return ReportFinding(
+        ip=host.ip,
+        port=service.port,
+        protocol=service.protocol,
+        rule_id="advisory.identity-review",
+        title="Service identity needs review",
+        severity=None,
+        evidence=identity_evidence(service, exposure),
+        remediation="Verify the installed product, version, and package build against authoritative inventory.",
+        review_reason=reason or "The imported service could not be resolved to an exact CPE.",
+    )
 
 
 if __name__ == "__main__":

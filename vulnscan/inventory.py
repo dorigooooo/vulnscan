@@ -13,6 +13,7 @@ import json
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from ipaddress import ip_address
+from math import isfinite
 from pathlib import Path
 from typing import Literal, TypeAlias, cast
 from xml.etree import ElementTree
@@ -58,6 +59,7 @@ class ServiceEvidence:
     cpes: tuple[str, ...] = ()
     http: Mapping[str, object] | None = None
     tls: Mapping[str, object] | None = None
+    banner: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,8 +112,15 @@ def load_inventory(path: str | Path) -> Inventory:
 
 
 def _json_records(content: str) -> Iterable[object]:
-    document = _object(json.loads(content), "document")
+    document = _object(json.loads(content, parse_float=_finite_float, parse_constant=_finite_float), "document")
     return _array(document.get("hosts"), "hosts")
+
+
+def _finite_float(value: str) -> float:
+    parsed = float(value)
+    if not isfinite(parsed):
+        raise InventoryError("JSON numbers must be finite")
+    return parsed
 
 
 def _nmap_records(content: str) -> Iterator[object]:
@@ -227,6 +236,7 @@ def _parse_service(entry: object) -> ServiceEvidence:
         cpes=_text_array(service.get("cpes", []), "cpes"),
         http=_object(http, "http") if http is not None else None,
         tls=_object(tls, "tls") if tls is not None else None,
+        banner=_optional_text(service.get("banner"), "banner", preserve_whitespace=True),
     )
 
 
@@ -248,11 +258,13 @@ def _required_text(value: object, name: str) -> str:
     return value.strip()
 
 
-def _optional_text(value: object, name: str) -> str | None:
+def _optional_text(value: object, name: str, *, preserve_whitespace: bool = False) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str):
         raise InventoryError(f"{name} must be a string")
+    if preserve_whitespace:
+        return value
     return value.strip() or None
 
 

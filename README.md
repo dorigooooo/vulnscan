@@ -8,10 +8,12 @@ From the project root, install the CLI with `python -m pip install .` or install
 
 ```text
 vulnscan assets.json
-vulnscan inventory.xml --exposure external
+vulnscan inventory.xml --exposure external --output reports
 ```
 
-To run from the source checkout, use `python -m vulnscan.cli assets.json`. The CLI emits JSON findings and sends import warnings to standard error. `--exposure` defaults to `internal`. Choose `external` for evidence collected from an external vantage point. The CLI then rates database, RDP, and VNC listeners High and records the assessment context on each finding.
+To run from the source checkout, use `python -m vulnscan.cli assets.json`. The CLI writes timestamped JSON, CSV, and standalone HTML files in `reports/` by default. It prints their paths with the findings as JSON and sends assessment warnings to standard error.
+
+The CLI checks imported service and TLS evidence, queries NVD for versioned product matches, and cross-checks CVEs against CISA KEV. Use `--no-advisories` to run local checks without advisory lookups. `--exposure` defaults to `internal`. Choose `external` for evidence collected from an external vantage point. The CLI then rates database, RDP, and VNC listeners High and records the assessment context on each finding.
 
 ## Inventory input
 
@@ -30,4 +32,4 @@ For TLS assessments, attach a `tls` object to the service. For example, `{"proto
 
 ## Tests
 
-Run `python -m pytest` with the development dependencies installed. The same smoke tests run with `python -m unittest discover -s tests` using only the standard library.
+Run `python -m pytest` with the development dependencies installed. Advisory tests mock network requests.
