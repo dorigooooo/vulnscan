@@ -278,19 +278,22 @@ class NvdClient:
                     ).fetchone()
                 use_checkpoint = saved is not None
             query = urlencode({"cpeName": cpe_name, "startIndex": start, "resultsPerPage": 200})
-            page = json.loads(saved[0]) if saved else self._get_page(f"{_API_URL}?{query}&isVulnerable&noRejected")
-            rows = _records(page.get("vulnerabilities"))
-            total = page.get("totalResults")
-            offset = page.get("startIndex")
-            if type(total) is not int or type(offset) is not int or offset != start or total < start + len(rows):
-                raise NvdError("NVD returned invalid pagination metadata")
-            if expected_total is not None and total != expected_total:
-                with closing(sqlite3.connect(self._cache_path)) as db, db:
-                    db.execute("DELETE FROM nvd_pages WHERE cpe_name = ?", (cpe_name,))
-                raise NvdError("NVD result count changed between pages. Retry the lookup from the first page.")
+            if saved:
+                try:
+                    page = json.loads(saved[0])
+                    rows, total = _page_rows(page, start)
+                except (NvdError, ValueError):
+                    self._discard_pages(cpe_name)
+                    raise NvdError("NVD checkpoint was unreadable. Retry to start from the first page.") from None
+            else:
+                page = self._get_page(f"{_API_URL}?{query}&isVulnerable&noRejected")
+                rows, total = _page_rows(page, start)
+            page_ids = {row["cve"]["id"] for row in rows}
+            if (expected_total is not None and total != expected_total
+                    or len(page_ids) != len(rows) or page_ids & records.keys()):
+                self._discard_pages(cpe_name)
+                raise NvdError("NVD results changed between pages. Retry the lookup from the first page.")
             expected_total = total
-            if not rows and start < total:
-                raise NvdError("NVD returned an empty page before the end of the results")
             if not saved and start + len(rows) < total:
                 with closing(sqlite3.connect(self._cache_path)) as db, db:
                     db.execute("DELETE FROM nvd_pages WHERE cpe_name = ? AND start_index >= ?", (cpe_name, start))
@@ -305,6 +308,10 @@ class NvdClient:
             start += len(rows)
             if start >= total:
                 return list(records.values())
+
+    def _discard_pages(self, cpe_name: str) -> None:
+        with closing(sqlite3.connect(self._cache_path)) as db, db:
+            db.execute("DELETE FROM nvd_pages WHERE cpe_name = ?", (cpe_name,))
 
     def _get_page(self, url: str) -> dict:
         headers = {"Accept": "application/json"}
@@ -372,6 +379,19 @@ def _retry_after(value: str | None) -> float:
         return max(0.0, timestamp.timestamp() - time())
     except (ValueError, OverflowError, OSError):
         return 0.0
+
+
+def _page_rows(page: object, start: int) -> tuple[list[dict], int]:
+    if not isinstance(page, dict):
+        raise NvdError("NVD returned an invalid result page")
+    rows = _records(page.get("vulnerabilities"))
+    total = page.get("totalResults")
+    offset = page.get("startIndex")
+    if type(total) is not int or type(offset) is not int or offset != start or total < start + len(rows):
+        raise NvdError("NVD returned invalid pagination metadata")
+    if not rows and start < total:
+        raise NvdError("NVD returned an empty page before the end of the results")
+    return rows, total
 
 
 def _records(value: object) -> list[dict]:

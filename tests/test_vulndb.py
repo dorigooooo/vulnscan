@@ -233,3 +233,14 @@ def test_expired_checkpoint_restarts_at_page_zero(tmp_path, mocked_nvd, clock):
     clock(30)
     assert vulndb.NvdClient(cache, cache_ttl=20).lookup(SERVICE).advisories == ()
     assert mocked_nvd.call_count == 3
+
+
+def test_shifted_page_discards_checkpoint_and_retries_from_zero(tmp_path, mocked_nvd, clock):
+    mocked_nvd.side_effect = [
+        page(advisory(), total=2), page(advisory(), start=1, total=2), page(advisory("CVE-2099-1002")),
+    ]
+    cache = tmp_path / "cache.sqlite3"
+    with pytest.raises(vulndb.NvdError, match="results changed"):
+        vulndb.NvdClient(cache).lookup(SERVICE)
+    assert len(vulndb.NvdClient(cache).lookup(SERVICE).advisories) == 1
+    assert "startIndex=0" in mocked_nvd.call_args.args[0].full_url
