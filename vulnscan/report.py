@@ -447,19 +447,25 @@ def write_reports(
         csv_path = staging_dir / paths.csv.name
         html_path = staging_dir / paths.html.name
         _write_csv(csv_path, items)
-        if metrics is not None:
-            stage = metrics.stages["report preparation and CSV"]
-            stage.items = len(hosts)
-            stage.durations.append(perf_counter() - started)
-        health = metrics.snapshot() if metrics is not None else []
-        if health:
-            report["metrics"] = health
-        with json_path.open("w", encoding="utf-8") as stream:
-            _write_json(stream, report)
-        with html_path.open("w", encoding="utf-8", errors="backslashreplace") as stream:
-            template = _HTML.stream(report=report, sections=sections, top_risks=top_risks, metrics=health)
+        with (
+            json_path.open("w", encoding="utf-8") as json_stream,
+            html_path.open("w", encoding="utf-8", errors="backslashreplace") as html_stream,
+        ):
+            _write_json_fields(json_stream, report)
+            template = _HTML.stream(report=report, sections=sections, top_risks=top_risks)
             template.enable_buffering(64)
-            stream.writelines(template)
+            html_stream.writelines(template)
+            json_stream.flush()
+            html_stream.flush()
+            health = []
+            if metrics is not None:
+                stage = metrics.stages["reports"]
+                stage.items = len(hosts)
+                stage.durations.append(perf_counter() - started)
+                health = metrics.snapshot()
+                json_stream.write(',\n"metrics":' + json.dumps(health, allow_nan=False))
+            json_stream.write("\n}\n")
+            html_stream.write(_HTML_END.render(report=report, metrics=health))
         try:
             for pending, destination in ((json_path, paths.json), (csv_path, paths.csv), (html_path, paths.html)):
                 pending.replace(destination)
@@ -472,8 +478,8 @@ def write_reports(
     return paths
 
 
-def _write_json(stream: TextIO, report: dict) -> None:
-    """Serialize a record at a time using the accelerated JSON encoder."""
+def _write_json_fields(stream: TextIO, report: dict) -> None:
+    """Serialize each record, leaving space for the final run-health footer."""
     encoder = json.JSONEncoder(separators=(",", ":"), allow_nan=False)
     stream.write("{")
     for index, (key, value) in enumerate(report.items()):
@@ -488,7 +494,6 @@ def _write_json(stream: TextIO, report: dict) -> None:
                 stream.write(",\n")
             stream.write(encoder.encode(record))
         stream.write("]")
-    stream.write("\n}\n")
 
 
 def _catalog_metadata(catalog: KevCatalog | None) -> dict | None:
@@ -741,7 +746,6 @@ _HTML = _JINJA.from_string("""<!doctype html>
       {% endfor %}</tbody>
     </table></div>{% else %}<p>No hosts were imported.</p>{% endif %}
   </section>
-""" + HEALTH_TABLE + """
   <section aria-labelledby="host-details">
     <h2 id="host-details">Host details</h2>
     {% for host in sections %}<article class="host" id="host-{{ loop.index }}">
@@ -783,6 +787,8 @@ _HTML = _JINJA.from_string("""<!doctype html>
       {% endfor %}
     </article>{% endfor %}
   </section>
+""")
+_HTML_END = _JINJA.from_string(HEALTH_TABLE + """
 </main>
 {% if report.nvd_attribution %}<footer><p>{{ report.nvd_attribution }}</p></footer>{% endif %}
 </body>

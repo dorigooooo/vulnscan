@@ -18,6 +18,7 @@ def test_run_health_preserves_json_stdout_and_appears_in_local_reports(tmp_path,
     assert rows["NVD"]["errors"] == {"skipped": 1}
     assert rows["TLS"]["items"] == 1
     assert rows["import"]["p95_seconds"] >= 0
+    assert rows["reports"]["items"] == 1 and rows["reports"]["total_seconds"] > 0
     assert "Run health" in Path(files["html"]).read_text(encoding="utf-8")
     with create_app(output).test_client() as client:
         response = client.get(f'/reports/{Path(files["json"]).name}/health')
