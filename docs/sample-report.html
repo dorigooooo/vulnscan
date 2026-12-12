@@ -5,34 +5,112 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
   <title>vulnscan assessment report</title>
-  <style>
-    :root { color-scheme: light; font-family: system-ui, sans-serif; color: #172d3e; background: #f1f5f8; }
-    body { max-width: 75rem; margin: auto; padding: clamp(1rem, 4vw, 3rem); }
-    header { border-bottom: .25rem solid #236d78; padding-bottom: 1.25rem; }
-    main > section, .host { margin-block: 1.5rem; }
-    .panel, .host { background: #fff; border: 1px solid #d7e1e7; border-radius: .75rem; padding: clamp(1rem, 3vw, 1.75rem); }
-    h1, h2, h3, h4 { line-height: 1.2; }
-    h2 { margin-top: 0; }
-    .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: .8rem; }
-    .metrics div { background: #eaf3f6; padding: .8rem; border-radius: .5rem; }
-    dd { margin: 0; }
-    .metrics dd { font-size: 1.5rem; font-weight: 700; }
-    .table-wrap { overflow-x: auto; }
-    table { width: 100%; border-collapse: collapse; }
-    th, td { text-align: left; vertical-align: top; padding: .55rem; border-bottom: 1px solid #d7e1e7; }
-    thead { background: #eef3f5; }
-    .critical { color: #942042; } .high { color: #922f20; } .medium { color: #805400; }
-    .review { border-left: .25rem solid #ae7a19; }
-    .finding { border-bottom: 1px solid #d7e1e7; padding: .5rem 1rem; margin-bottom: .5rem; }
-    .tag { color: #942042; font-weight: 700; }
-    code, pre, p, li, td { overflow-wrap: anywhere; }
-    pre { white-space: pre-wrap; background: #eef3f5; padding: .75rem; }
-    a { color: #075f70; }
-    summary { cursor: pointer; margin-block: .5rem; }
-    @media print { :root, .panel, .host { background: #fff; } body { max-width: none; padding: 0; } }
-  </style>
+  <style>:root {
+  color-scheme: light;
+  --bg: #eef2f7; --surface: #fff; --raised: #f4f7fa; --text: #15253a;
+  --muted: #44556d; --line: #c4d0de; --accent: #154d9b; --accent-fg: #fff;
+  --critical: #981c4c; --high: #97351b; --medium: #735000; --low: #145781;
+  --info: #28573e; --unrated: #44556d;
+  --space-1: .25rem; --space-2: .5rem; --space-3: .75rem; --space-4: 1rem;
+  --space-6: 1.5rem; --space-8: 2rem; --radius: .75rem;
+  --small: .875rem; --title: clamp(1.7rem, 3vw, 2.35rem);
+  --shadow: 0 4px 14px #0c1d3810;
+  font: 100%/1.55 system-ui, sans-serif;
+  background: var(--bg); color: var(--text);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0d1522; --surface: #162132; --raised: #202e43; --text: #f0f5fb;
+    --muted: #b4c3d8; --line: #435775; --accent: #a6ccff; --accent-fg: #101d32;
+    --critical: #ffaac7; --high: #ffc0a7; --medium: #f9d57c; --low: #a5d8ff;
+    --info: #a0dfb8; --unrated: #b4c3d8;
+    --shadow: 0 4px 14px #0003;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0d1522; --surface: #162132; --raised: #202e43; --text: #f0f5fb;
+  --muted: #b4c3d8; --line: #435775; --accent: #a6ccff; --accent-fg: #101d32;
+  --critical: #ffaac7; --high: #ffc0a7; --medium: #f9d57c; --low: #a5d8ff;
+  --info: #a0dfb8; --unrated: #b4c3d8;
+  --shadow: 0 4px 14px #0003;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+.snapshot { max-width: 76rem; padding: clamp(1rem, 4vw, 3rem); margin: auto; }
+.shell { display: grid; grid-template-columns: 13rem minmax(0, 1fr); min-height: 100vh; }
+.sidebar { background: var(--surface); border-inline-end: 1px solid var(--line); }
+.sidebar nav { position: sticky; top: 0; display: grid; gap: var(--space-1); padding: var(--space-4); }
+.sidebar a { padding: var(--space-2) var(--space-3); text-decoration: none; border-radius: var(--radius); }
+.sidebar .brand { font-size: 1.2rem; margin-bottom: var(--space-4); }
+[aria-current="page"] { background: var(--raised); font-weight: 700; }
+.workspace { min-width: 0; }
+.topbar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3);
+  padding: var(--space-3) var(--space-6); background: var(--surface); border-bottom: 1px solid var(--line); }
+.topbar form { margin: 0; padding: 0; border: 0; box-shadow: none; display: flex; gap: var(--space-2); align-items: end; }
+.topbar input, .topbar select { max-width: 18rem; }
+.workspace main { max-width: 90rem; margin: auto; padding: var(--space-6); }
+h1, h2, h3, h4 { line-height: 1.2; overflow-wrap: anywhere; }
+h1 { font-size: var(--title); margin: var(--space-2) 0 var(--space-4); }
+h2 { font-size: 1.25rem; margin: 0 0 var(--space-4); }
+main > section, .panel, .host, article, .filters {
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: var(--space-4); margin: var(--space-4) 0; box-shadow: var(--shadow);
+}
+.snapshot header { border-bottom: 1px solid var(--line); padding-bottom: var(--space-4); }
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: var(--space-3); }
+.metrics > div, .metric { background: var(--raised); padding: var(--space-3); border-radius: var(--radius); }
+.metric strong, .metrics dd { display: block; font-size: 1.55rem; font-weight: 750; margin: 0; }
+.table, .table-wrap { overflow: auto; }
+.table.scroll { max-height: 70vh; }
+table { border-collapse: separate; border-spacing: 0; width: 100%; }
+th, td { text-align: start; vertical-align: top; border-bottom: 1px solid var(--line); padding: var(--space-2); }
+thead th { position: sticky; top: 0; background: var(--raised); color: var(--text); }
+tbody tr:hover { background: var(--raised); }
+tr[data-row] { cursor: pointer; }
+.filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); align-items: end; gap: var(--space-3); }
+label { display: block; font-size: var(--small); color: var(--muted); }
+button, input, select { font: inherit; min-height: 2.25rem; border: 1px solid var(--line);
+  border-radius: .375rem; padding: var(--space-1) var(--space-2); }
+input, select { display: block; width: 100%; color: var(--text); background: var(--surface); }
+button { background: var(--accent); color: var(--accent-fg); cursor: pointer; }
+button[hidden] { display: none; }
+a { color: var(--accent); text-underline-offset: .16em; }
+a, button, tbody tr { transition: background-color 160ms ease; }
+a:hover { background-color: var(--raised); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.skip-link { position: absolute; transform: translateY(-150%); background: var(--surface); padding: var(--space-2); z-index: 2; }
+.skip-link:focus { transform: none; }
+.chip, .badge { display: inline-block; margin: var(--space-1); padding: 0 var(--space-2); border: 1px solid var(--line);
+  border-radius: 2rem; background: var(--raised); font-size: var(--small); font-weight: 650; }
+.critical, .kev, .tag { color: var(--critical); font-weight: 750; }
+.high { color: var(--high); font-weight: 700; } .medium { color: var(--medium); font-weight: 700; }
+.low { color: var(--low); } .info { color: var(--info); } .unrated { color: var(--unrated); }
+.breakdown { list-style: none; padding: 0; }
+.breakdown li { display: grid; grid-template-columns: 6rem minmax(6rem, 1fr) auto; gap: var(--space-3); align-items: center; }
+.breakdown svg, .trend { display: block; width: 100%; }
+.trend { max-height: 12rem; background: var(--raised); border-radius: var(--radius); color: var(--accent); }
+.muted, .breadcrumb { color: var(--muted); font-size: var(--small); }
+.breadcrumb { margin-bottom: var(--space-2); }
+.pagination { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-4); padding: var(--space-2) 0; }
+.review { border-inline-start: 4px solid var(--medium); }
+.finding { padding: var(--space-3); border-bottom: 1px solid var(--line); }
+pre, .evidence { background: var(--raised); padding: var(--space-3); border-radius: var(--radius); }
+pre { white-space: pre-wrap; }
+code, pre, p, li, td { overflow-wrap: anywhere; }
+summary { cursor: pointer; margin-block: var(--space-2); }
+@media (max-width: 53rem) {
+  .shell { display: block; }
+  .sidebar nav { display: flex; flex-wrap: wrap; }
+  .sidebar .brand { margin-bottom: 0; }
+  .workspace main, .topbar { padding: var(--space-4); }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
+@media print { :root { color-scheme: light; } .snapshot { max-width: none; padding: 0; } }
+</style>
 </head>
-<body>
+<body class="snapshot">
 <header>
   <h1>Vulnerability assessment</h1>
   <p>2026-12-12T20:00:00+00:00 · Internal exposure</p>
@@ -99,44 +177,39 @@
     <h2 id="host-details">Host details</h2>
 <article class="host" id="host-1">
       <h3>192.0.2.10</h3>
-<p>Hostnames web01.example</p>      <h4>Confirmed findings</h4>
+<p>Hostnames web01.example</p><h4>Confirmed findings</h4>
   <div class="finding">
     <h4>CVE-2099-1000</h4>
-    <p><strong class="critical">Critical</strong> · tcp/443
- · <strong class="tag">ACTIVELY EXPLOITED</strong> · CVSS v3.1 7.5 (synthetic fixture)</p>
+    <p><strong class="critical">Critical</strong> · tcp/443 · <strong class="tag">ACTIVELY EXPLOITED</strong> · CVSS v3.1 7.5 (synthetic fixture)</p>
 <p>Synthetic advisory for an access-control weakness in Example Web Gateway.</p>    <p><strong>Evidence</strong></p>
     <ul><li>Assessment exposure: internal</li><li>Reported product: Example Web Gateway</li><li>Reported version: 3.2.1</li><li>Imported CPE: cpe:2.3:a:example:web_gateway:3.2.1:*:*:*:*:*:*:*</li><li>NVD lookup CPE: cpe:2.3:a:example:web_gateway:3.2.1:*:*:*:*:*:*:*</li></ul>
     <p><strong>Remediation</strong> Check the installed build and configuration against the vendor advisory. Apply the supported update or mitigation if it is affected.</p>
   </div>
   <div class="finding">
     <h4>Administration interface served over HTTP <code>http.admin-over-http</code></h4>
-    <p><strong class="high">High</strong> · tcp/8080
-</p>
+    <p><strong class="high">High</strong> · tcp/8080</p>
     <p><strong>Evidence</strong></p>
     <ul><li>Imported evidence records an administration interface served over HTTP.</li><li>Assessment exposure: internal</li></ul>
     <p><strong>Remediation</strong> Serve the administration interface over HTTPS and restrict access to approved management networks.</p>
   </div>
   <div class="finding">
     <h4>TLS 1.1 supported <code>tls.protocol.tls11</code></h4>
-    <p><strong class="medium">Medium</strong> · tcp/443
-</p>
+    <p><strong class="medium">Medium</strong> · tcp/443</p>
     <p><strong>Evidence</strong></p>
     <ul><li>Recorded supported protocol: TLS 1.1</li><li>Assessment exposure: internal</li></ul>
     <p><strong>Remediation</strong> Disable the deprecated protocol version and require TLS 1.2 or later.</p>
   </div>
   <div class="finding">
     <h4>HTTP response missing X-Content-Type-Options <code>http.missing-nosniff</code></h4>
-    <p><strong class="info">Info</strong> · tcp/8080
-</p>
+    <p><strong class="info">Info</strong> · tcp/8080</p>
     <p><strong>Evidence</strong></p>
     <ul><li>The recorded response headers did not include X-Content-Type-Options.</li><li>Assessment exposure: internal</li></ul>
     <p><strong>Remediation</strong> Set X-Content-Type-Options to nosniff and serve accurate Content-Type values.</p>
   </div>
-      <h4>Findings needing review</h4>
+<h4>Findings needing review</h4>
   <div class="finding review">
     <h4>CVE-2099-1001</h4>
-    <p><strong class="medium">Medium</strong> · tcp/8080
- · CVSS v3.1 5.9 (synthetic fixture)</p>
+    <p><strong class="medium">Medium</strong> · tcp/8080 · CVSS v3.1 5.9 (synthetic fixture)</p>
 <p>Synthetic advisory for an optional component in Example Admin Console.</p><p><strong>Review reason</strong> The product identity was inferred. Applicability depends on whether the optional export component is enabled.</p>    <p><strong>Evidence</strong></p>
     <ul><li>Assessment exposure: internal</li><li>Reported product: Example Admin Console</li><li>Reported version: 2.4.7</li><li>NVD lookup CPE: cpe:2.3:a:example:admin_console:2.4.7:*:*:*:*:*:*:*</li></ul>
     <p><strong>Remediation</strong> Check the installed build and configuration against the vendor advisory. Apply the supported update or mitigation if it is affected.</p>
@@ -178,29 +251,31 @@
 }</pre>        </details>
     </article><article class="host" id="host-2">
       <h3>198.51.100.22</h3>
-<p>Hostnames db01.example</p>      <h4>Confirmed findings</h4>
+<p>Hostnames db01.example</p><h4>Confirmed findings</h4>
   <div class="finding">
     <h4>Redis listener observed <code>service.listener.redis</code></h4>
-    <p><strong class="medium">Medium</strong> · tcp/6379
-</p>
+    <p><strong class="medium">Medium</strong> · tcp/6379</p>
     <p><strong>Evidence</strong></p>
     <ul><li>Port state: open</li><li>Service identity: redis</li><li>Assessment exposure: internal</li></ul>
     <p><strong>Remediation</strong> Restrict the listener to approved application or management networks and verify authentication and transport encryption.</p>
   </div>
   <div class="finding">
     <h4>PostgreSQL listener observed <code>service.listener.postgresql</code></h4>
-    <p><strong class="low">Low</strong> · tcp/5432
-</p>
+    <p><strong class="low">Low</strong> · tcp/5432</p>
     <p><strong>Evidence</strong></p>
     <ul><li>Port state: open</li><li>Service identity: postgresql</li><li>Assessment exposure: internal</li></ul>
     <p><strong>Remediation</strong> Restrict the listener to approved application or management networks and verify authentication and transport encryption.</p>
   </div>
-      <h4>Findings needing review</h4>
+<h4>Findings needing review</h4>
 <p>None recorded.</p>        <details><summary>Imported service evidence · host status up</summary>
           <p><strong>tcp/5432</strong> · open · postgresql · PostgreSQL</p>
           <p><strong>tcp/6379</strong> · open · redis · Redis</p>
         </details>
     </article>  </section>
+<section aria-labelledby="run-health">
+<h2 id="run-health">Run health</h2>
+<p>Run health measurements are unavailable for this report.</p></section>
+
 </main>
 <footer><p>This product uses data from the NVD API but is not endorsed or certified by the NVD.</p></footer></body>
 </html>

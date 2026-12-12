@@ -18,4 +18,23 @@ Baseline: local `overnight` at `1f63ea8`, 113 passing Windows tests before a fas
 | Dashboard | A read-only local file browser can remain usable with large inventories. | Traversal, escaping, and host-header tests exist. The index validates every report payload, and listings are visually sparse and unbounded. IVRE shows the value of searchable history. | **High · Change.** Add bounded pagination, sorting, run health, and a shared local theme. Preserve loopback defaults, CSP, and file confinement. [`dashboard.py:23`](vulnscan/dashboard.py#L23), [`dashboard.py:125`](vulnscan/dashboard.py#L125). |
 | CI | The standard local lint commands do what CI does. | `py -m ruff check` reports import ordering in two test modules. Bare `py -m mypy` exits without a target. The matrix tests both OS families and guards against Python network access. | **Medium · Change.** Make the requested commands work from the root and use the same checks in CI. [CI](.github/workflows/tests.yml), [`pyproject.toml`](pyproject.toml). |
 
-Priority order is report and NVD scale, evidence correctness, local interaction, and dashboard usability. Device inference expansion is deferred. Benchmark measurements will be appended using synthetic data and mocked lookup outcomes.
+Priority order is report and NVD scale, evidence correctness, local interaction, and dashboard usability. Device inference expansion is deferred.
+
+## Synthetic RED benchmark
+
+Ran `py -m benchmarks.red_inventory` on Windows with Python 3.14.7, three iterations before and after the performance changes. Each used an independent temporary directory, 5,000 hosts, 50,000 endpoint observations, and a cold SQLite cache. All advisory fetches were mocked. Rate is items divided by the median iteration time. The benchmark counts endpoints for advisories and hosts for other rows. Duration p50 and p95 are whole-iteration percentiles. Totals are across all three iterations.
+
+| Stage | Rate before → after (items/s) | Errors or skips before → after | Total before → after (s) | p50 before → after (s) | p95 before → after (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| XML import | 4,383 → 4,736 | 0 → 0 | 3.896 → 3.161 | 1.141 → 1.056 | 1.802 → 1.256 |
+| Device context | 1,264,830 → 1,029,972 | 0 → 0 | 0.013 → 0.013 | 0.004 → 0.005 | 0.006 → 0.005 |
+| Scope | 1,659,531 → 1,279,263 | 0 → 0 | 0.010 → 0.013 | 0.003 → 0.004 | 0.004 → 0.006 |
+| Service and HTTP | 23,269 → 24,090 | 0 → 0 | 0.704 → 0.669 | 0.215 → 0.208 | 0.316 → 0.279 |
+| TLS | 82,483 → 112,656 | 0 → 0 | 0.165 → 0.199 | 0.061 → 0.044 | 0.065 → 0.108 |
+| Advisory processing | 2,925 → 38,253 | 30,000 → 30,000 skips | 53.276 → 3.988 | 17.095 → 1.307 | 21.464 → 1.469 |
+| Report generation | 1,192 → 1,679 | 0 → 0 | 12.588 → 8.898 | 4.196 → 2.978 | 5.211 → 3.015 |
+| Diff | 1,962 → 2,614 | 0 → 0 | 7.038 → 5.473 | 2.548 → 1.913 | 2.749 → 1.971 |
+
+Advisory processing was the slowest stage and recurring SQLite reads dominated the workload. A small, expiring in-process cache improved the fixture's median advisory throughput by about 13×. The fixture repeats one versioned application frequently, so highly diverse inventories and live API pacing will produce different results. There were 10,000 intentional skips per iteration for unversioned endpoint records. Preserving those outcomes keeps the report's coverage accurate.
+
+The fixture exercises local imports and exports, including the absence of version evidence. It produces no matched advisories, so it does not benchmark KEV download, triage, or dashboard rendering. Tests exercise KEV categorization, read-only cache diagnostics, saving triage decisions, interrupted pagination, and dashboard routes separately. Memory allocations were reduced by removing the whole XML tree and the entire encoded JSON and HTML strings from the working set. Peak memory was not measured. Tiny device and scope timings varied by a few milliseconds, and TLS p95 increased within this three-sample run.

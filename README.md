@@ -6,6 +6,39 @@
 
 **Authorized use only.** Use evidence from systems you own or have written permission to assess. The tool is for detection and reporting only. Scope options filter imported host records, and advisory lookups query public catalogs.
 
+## Quick start on Windows
+
+Run these PowerShell commands from the project root with Python 3.11 or later.
+
+1. Install the project and the dashboard extra.
+
+   ```powershell
+   py -m pip install -e '.[dashboard]'
+   ```
+
+2. Check the local setup.
+
+   ```powershell
+   vulnscan doctor
+   ```
+
+3. Validate the import scope and create the inventory folder. Replace the documentation range with your authorized range. Save an XML export from your approved collector in `scans`.
+
+   ```powershell
+   vulnscan plan 192.0.2.0/24
+   New-Item -ItemType Directory -Force scans
+   ```
+
+4. Analyze the newest XML and open its HTML report. Use the same `--vantage` label for repeat collections from the same point. This example runs without advisory requests.
+
+   ```powershell
+   vulnscan analyze --scope 192.0.2.0/24 --vantage "Lab VLAN" --no-advisories --metrics
+   vulnscan open
+   ```
+
+For a first run with synthetic evidence, use `vulnscan analyze tests/fixtures/synthetic_inventory.json --no-advisories --metrics`.
+For setup and data questions, see [Troubleshooting](TROUBLESHOOTING.md).
+
 ## Install
 
 Use Python 3.11 or later. Run the command for your platform from the project root.
@@ -50,7 +83,7 @@ Use `--no-advisories` for configuration and TLS checks without NVD or KEV reques
    ```
 
 3. Open the `.html` file listed in the terminal summary. The default output directory is `reports/`. The companion JSON preserves the imported evidence and findings, and the CSV contains one row per finding. Use `--json-stdout` to print the full findings and report paths as JSON for a script.
-4. Import a later collection from the same vantage point and with the same scope. Use `--vantage "Lab management VLAN"` on both imports to record the collection point. Reports record the selected scope and a limited set of coverage-relevant Nmap options. The diff flags changes to these fields. Substitute the two generated report paths, oldest first.
+4. Import a later collection from the same vantage point and with the same scope. Use `--vantage "Lab management VLAN"` on both imports to record the collection point. Use `vulnscan compare` for the two latest generated runs or supply the two saved report paths, oldest first.
 
    ```text
    vulnscan --diff old.json new.json
@@ -60,7 +93,7 @@ Use `--no-advisories` for configuration and TLS checks without NVD or KEV reques
 
 [Open the sample HTML report](docs/sample-report.html). It uses synthetic assets and advisory records, including a simulated KEV match and a finding that needs review.
 
-![Executive summary and host details from a synthetic vulnscan assessment](docs/images/sample-report.png)
+![Executive summary and host details from the original synthetic report layout](docs/images/sample-report.png)
 
 Regenerate the HTML from the [synthetic inventory fixture](tests/fixtures/synthetic_inventory.json) with `python -m docs.generate_sample` from the project root. The generator uses local data for both CVE and KEV evidence.
 
@@ -85,7 +118,7 @@ The listed scores are CVSS v3.1 base scores. Local configuration rules assign se
 - **KEV.** A CVE listed by CISA is labeled **ACTIVELY EXPLOITED** and raised to Critical in the report. The original CVSS score and review status are preserved. The flag describes exploitation evidence for the CVE. [CISA KEV catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog)
 - **Needs review.** Inferred identities and conditional matches are shown separately from confirmed matches. Verify the installed build and the advisory's applicability before treating a candidate as a confirmed match.
 - **Grouping.** OS-only CPE evidence produces one informational review finding per host. The terminal and HTML group CVEs by host, product, and version. A terminal group shows the highest severity and displays `Confirmed` when it has any confirmed finding. Grouped ports may appear as `tcp/80 +2`, with the individual observations in the reports.
-- **Diff.** Explicit closure establishes that an endpoint exposure was resolved. Missing, filtered, and conflicting observations are listed under `coverage_changes`. Verify installed patches against vendor evidence.
+- **Diff.** An explicitly closed port in a comparable collection establishes that an observed exposure was resolved. A changed scope, unknown vantage on reports with collection metadata, and missing or conflicting observations are listed under `coverage_changes`. Verify installed patches against vendor evidence.
 - **Advisory coverage.** JSON and HTML record whether each endpoint matched advisories, completed a lookup with no results, was skipped, or could not be checked. Repeated endpoint records retain the least conclusive outcome.
 
 For comparisons while a port remains open, record the same `http.url` and `http.method` when a method is available. For TLS, include `tls.server_name` when the collector used SNI and `tls.rejected_protocols` when a deprecated version was explicitly tested and rejected.
@@ -107,7 +140,13 @@ For TLS assessments, JSON producers can attach a `tls` object to the service. Fo
 
 ## Persistent triage
 
-Use `--triage-file` to load decisions from a local JSON file. The default is `~/.vulnscan/triage.json` when present. Get the `finding_key` from an assessment JSON report and add a decision under that key.
+Copy the `finding_key` from an assessment JSON report and record a local decision. Set `--triage-file` to use a separate file. The default is `~/.vulnscan/triage.json`.
+
+```powershell
+vulnscan triage "192.0.2.10|tcp|23|service.telnet" --accept --reason "Temporary lab exception" --days 90
+```
+
+Use `--false-positive` to mark an incorrect match. For reference, a stored entry looks like this.
 
 ```json
 {
@@ -128,9 +167,24 @@ Nmap XML can provide recorded MAC addresses and manufacturer labels. Use `--devi
 
 ## Read-only dashboard
 
-Install the dashboard extra with `python -m pip install '.[dashboard]'`, then run `vulnscan serve --reports-dir reports`. Open [the local dashboard](http://127.0.0.1:5000/) to browse saved assessments, filter findings, inspect host evidence, and compare two reports. The dashboard reads only existing reports from the configured directory.
+Install the dashboard extra with `python -m pip install '.[dashboard]'`, then run `vulnscan serve --reports-dir reports`. Open the local dashboard to browse assessments, filter and sort findings, inspect host evidence, compare runs, and view triage or run health. Themes follow the OS preference until you choose one. A standalone HTML export follows the OS preference and uses the same bundled stylesheet. [Open the loopback dashboard](http://127.0.0.1:5000/)
 
 The default bind is loopback. `--allow-remote` is required for a non-loopback bind and exposes the dashboard without authentication.
+
+## Local defaults and run health
+
+An optional `vulnscan.toml` in the working directory sets defaults. Use `--config PATH` to select another file. Explicit CLI options win for the corresponding values. Relative paths are resolved from the working directory.
+
+```toml
+scope = ["192.0.2.0/24"]
+exclude = ["192.0.2.1"]
+exposure = "internal"
+scans_dir = "scans"
+reports_dir = "reports"
+triage_file = "local-triage.json"
+```
+
+Run `vulnscan analyze scan.xml --metrics` to print rate, error counts, and duration for each stage. The same measurements appear in the saved JSON and in **Run health** in HTML and the dashboard. Use `--debug` to show a traceback when diagnosing a reported error.
 
 ## Tests
 
