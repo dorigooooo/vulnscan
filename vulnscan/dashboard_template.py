@@ -52,8 +52,12 @@ PAGE = """<!doctype html>
     <td>{{ item.collection.scope if item.collection and item.collection.scope else item.exposure }}</td><td>{{ item.summary.host_count }}</td>
     <td>{% if item.summary.by_severity is mapping %}{% for label, count in item.summary.by_severity.items() %}{% if count is mapping %}{{ label }} {{ count.confirmed|default(0) + count.review|default(0) }}{% if not loop.last %} · {% endif %}{% endif %}{% endfor %}{% endif %}</td></tr>{% endfor %}
   </tbody></table></section>{% else %}<p>No readable reports in this directory.</p>{% endif %}
+{% elif page == 'health' %}
+  <h1>Assessment diagnostics</h1>
+  {% include 'health.html' %}
 {% elif page == 'overview' %}
   <h1>Executive summary</h1><p>{{ report.generated_at }} · {{ report.exposure }} exposure</p>
+  <p><a href="{{ url_for('health', name=name) }}">Run health</a></p>
   <section class="metrics"><div class="metric">Hosts<strong>{{ report.summary.host_count }}</strong></div>
     <div class="metric">Confirmed<strong>{{ report.summary.confirmed_count }}</strong></div>
     <div class="metric">Needs review<strong>{{ report.summary.review_count }}</strong></div>

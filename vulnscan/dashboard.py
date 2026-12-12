@@ -13,6 +13,7 @@ from jinja2 import DictLoader
 
 from .dashboard_template import PAGE
 from .diff import DiffError, compare_documents, report_snapshot
+from .metrics import HEALTH_TABLE
 from .report import report_views
 
 _REPORT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,230}\.json")
@@ -25,7 +26,7 @@ def create_app(reports_directory: str | Path, *, allow_remote: bool = False) -> 
     root = Path(reports_directory).resolve()
     app = Flask(__name__, static_folder=None)
     app.config.update(DEBUG=False, TRUSTED_HOSTS=None if allow_remote else ["localhost", "127.0.0.1", "[::1]"])
-    app.jinja_loader = DictLoader({"dashboard.html": PAGE})
+    app.jinja_loader = DictLoader({"dashboard.html": PAGE, "health.html": HEALTH_TABLE})
     app.jinja_env.autoescape = True
 
     @app.after_request
@@ -62,6 +63,16 @@ def create_app(reports_directory: str | Path, *, allow_remote: bool = False) -> 
             abort(404, "Host not found in this report")
         findings = [item for item in document["findings"] if item["ip"] == address]
         return render_template("dashboard.html", page="host", name=name, host=host, findings=findings)
+
+    @app.get("/reports/<name>/health")
+    def health(name: str) -> str:
+        document = get_report(name)
+        rows = document.get("metrics")
+        metrics = [
+            row for row in rows[:40]
+            if isinstance(row, dict) and isinstance(row.get("errors"), dict) and isinstance(row.get("stage"), str)
+        ] if isinstance(rows, list) else []
+        return render_template("dashboard.html", page="health", name=name, metrics=metrics)
 
     @app.get("/reports/<name>/findings")
     def find(name: str) -> str:

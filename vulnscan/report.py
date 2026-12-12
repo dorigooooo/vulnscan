@@ -13,6 +13,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import perf_counter
 from uuid import uuid4
 
 from jinja2 import Environment, StrictUndefined
@@ -26,6 +27,7 @@ from .collection import CollectionContext
 from .coverage import COVERAGE_STATES, AdvisoryCoverage, endpoint_coverage
 from .inventory import HostEvidence, Inventory, ServiceEvidence, Transport
 from .kev import KevCatalog
+from .metrics import HEALTH_TABLE, RunMetrics
 from .services import ConfigurationFinding, Exposure, Severity
 from .targets import Address
 from .triage import TriageDecision, finding_key
@@ -395,8 +397,10 @@ def write_reports(
     warnings: Iterable[str] = (),
     advisory_coverage: Iterable[AdvisoryCoverage] = (),
     collection: CollectionContext | None = None,
+    metrics: RunMetrics | None = None,
 ) -> ReportFiles:
     """Write all three formats with the same UTC timestamp and return their paths."""
+    started = perf_counter()
     generated_at = generated_at if generated_at is not None else datetime.now(UTC)
     if generated_at.utcoffset() is None:
         raise ValueError("Report timestamp must include a time zone")
@@ -441,12 +445,21 @@ def write_reports(
         json_path = staging_dir / paths.json.name
         csv_path = staging_dir / paths.csv.name
         html_path = staging_dir / paths.html.name
-        json_path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
         _write_csv(csv_path, items)
-        html_path.write_text(
-            _HTML.render(report=report, sections=sections, top_risks=top_risks),
-            encoding="utf-8", errors="backslashreplace",
-        )
+        if metrics is not None:
+            stage = metrics.stages["report preparation and CSV"]
+            stage.items = len(hosts)
+            stage.durations.append(perf_counter() - started)
+        health = metrics.snapshot() if metrics is not None else []
+        if health:
+            report["metrics"] = health
+        with json_path.open("w", encoding="utf-8") as stream:
+            json.dump(report, stream, separators=(",", ":"), allow_nan=False)
+            stream.write("\n")
+        with html_path.open("w", encoding="utf-8", errors="backslashreplace") as stream:
+            template = _HTML.stream(report=report, sections=sections, top_risks=top_risks, metrics=health)
+            template.enable_buffering(64)
+            stream.writelines(template)
         try:
             for pending, destination in ((json_path, paths.json), (csv_path, paths.csv), (html_path, paths.html)):
                 pending.replace(destination)
@@ -688,6 +701,7 @@ _HTML = _JINJA.from_string("""<!doctype html>
   {% endif %}
 </header>
 <main>
+""" + HEALTH_TABLE + """
   <section class="panel" aria-labelledby="executive-summary">
     <h2 id="executive-summary">Executive summary</h2>
     <dl class="metrics">

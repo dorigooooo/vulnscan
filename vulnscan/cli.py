@@ -12,12 +12,16 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from ipaddress import ip_address
 
+from rich.console import Console
+from rich.progress import Progress
+
 from .collection import CollectionContext
 from .coverage import AdvisoryCoverage
 from .devices import enrich_devices
 from .diff import DiffError, compare_reports
 from .inventory import HostEvidence, Inventory, ServiceEvidence, load_inventory
 from .kev import KevCatalog, KevError, load_kev
+from .metrics import RunMetrics
 from .report import ReportFinding, identity_evidence, print_summary, write_reports
 from .services import Exposure, Severity, configuration_findings
 from .targets import Address, parse_scope
@@ -44,6 +48,7 @@ def main(argv: Sequence[str] | None = None) -> int:
   vulnscan scan.xml --exposure external --output assessment-reports
   vulnscan assets.json --no-advisories
   vulnscan scan.xml --json-stdout
+  vulnscan scan.xml --metrics
   vulnscan scan.xml --triage-file local-triage.json
   vulnscan scan.xml --devices asset-export.csv
   vulnscan scan.xml --vantage "Lab management VLAN"
@@ -84,7 +89,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--json-stdout", action="store_true", help="Print the full findings JSON instead of the terminal summary"
     )
+    parser.add_argument("--metrics", action="store_true", help="Print rate, errors, and duration by stage")
     args = parser.parse_args(args_list)
+    metrics = RunMetrics()
     if args.diff is not None:
         if args.inventory is not None or any((
             args.scope, args.targets_file is not None, args.exclude, args.force,
@@ -93,10 +100,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         )):
             parser.error("--diff takes two report paths and cannot be combined with inventory assessment options")
         try:
-            changes = compare_reports(*args.diff)
+            with metrics.measure("diff", 2):
+                changes = compare_reports(*args.diff)
         except DiffError as exc:
             parser.error(str(exc))
         print(json.dumps(changes, indent=2))
+        if args.metrics:
+            metrics.print(stderr=True)
         return 0
     if args.inventory is None:
         parser.error("supply an inventory file or --diff OLD_JSON NEW_JSON")
@@ -104,9 +114,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--force requires --scope or --targets-file")
     exposure = args.exposure if args.exposure is not None else Exposure.INTERNAL
     try:
-        inventory = enrich_devices(load_inventory(args.inventory), args.devices)
-        inventory, scope_label = _filter_inventory(inventory, args.scope, args.targets_file, args.exclude, args.force)
-        decisions = load_triage(args.triage_file)
+        with metrics.measure("import") as stage:
+            inventory = load_inventory(args.inventory)
+            stage.items = len(inventory.hosts)
+            stage.errors["parse warning"] += len(inventory.warnings)
+        with metrics.measure("devices", len(inventory.hosts)) as stage:
+            before = len(inventory.warnings)
+            inventory = enrich_devices(inventory, args.devices)
+            stage.errors["device warning"] += len(inventory.warnings) - before
+        with metrics.measure("scope", len(inventory.hosts)):
+            inventory, scope_label = _filter_inventory(inventory, args.scope, args.targets_file, args.exclude, args.force)
+        with metrics.measure("triage load") as stage:
+            decisions = load_triage(args.triage_file)
+            stage.items = len(decisions)
     except ValueError as exc:
         parser.error(str(exc))
 
@@ -114,18 +134,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     collection = CollectionContext(scope_label, args.vantage.strip() or None if args.vantage else None, inventory.nmap_options)
     findings = [
         ReportFinding.from_configuration(finding)
-        for host in inventory.hosts
-        for finding in (
-            *configuration_findings(host, exposure=exposure),
-            *tls_findings(host, exposure=exposure, as_of=assessment_time),
-        )
+        for host in metrics.track("service and HTTP", inventory.hosts)
+        for finding in configuration_findings(host, exposure=exposure)
     ]
+    findings.extend(
+        ReportFinding.from_configuration(finding)
+        for host in metrics.track("TLS", inventory.hosts)
+        for finding in tls_findings(host, exposure=exposure, as_of=assessment_time)
+    )
     warnings: list[str] = []
-    advisory_findings, catalog, coverage = _advisories(inventory, exposure, warnings, enabled=not args.no_advisories)
+    advisory_findings, catalog, coverage = _advisories(
+        inventory, exposure, warnings, enabled=not args.no_advisories, metrics=metrics,
+        progress=not args.no_advisories and sys.stderr.isatty(),
+    )
     findings.extend(advisory_findings)
 
     expired = set()
-    for index, finding in enumerate(findings):
+    for index, finding in enumerate(metrics.track("triage apply", findings)):
         key = finding.finding_key
         decision = decisions.get(key)
         if decision is None:
@@ -135,6 +160,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             findings[index] = replace(finding, triage=decision)
     warnings.extend(f"Triage expired for {key}. The finding is active again." for key in sorted(expired))
+    metrics.stages["triage apply"].errors["expired decision"] += len(expired)
 
     for warning in (*inventory.warnings, *warnings):
         print(f"{inventory.source}: {warning}", file=sys.stderr)
@@ -150,6 +176,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             warnings=warnings,
             advisory_coverage=coverage,
             collection=collection,
+            metrics=metrics,
         )
     except (OSError, ValueError) as exc:
         parser.error(f"Could not write reports: {exc}")
@@ -161,6 +188,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         }, indent=2))
     else:
         print_summary(files, findings, exposure=exposure)
+    if args.metrics:
+        metrics.print(stderr=args.json_stdout)
     return 0
 
 
@@ -217,7 +246,8 @@ def _inventory_services(inventory: Inventory) -> Iterator[tuple[HostEvidence, Se
 
 
 def _advisories(
-    inventory: Inventory, exposure: Exposure, warnings: list[str], *, enabled: bool
+    inventory: Inventory, exposure: Exposure, warnings: list[str], *, enabled: bool,
+    metrics: RunMetrics | None = None, progress: bool = False,
 ) -> tuple[list[ReportFinding], KevCatalog | None, list[AdvisoryCoverage]]:
     findings: list[ReportFinding] = []
     matches: list[tuple[HostEvidence, ServiceEvidence, CveMatch]] = []
@@ -226,7 +256,12 @@ def _advisories(
     coverage: list[AdvisoryCoverage] = []
     client: NvdClient | None = None
     unavailable_reason = None
-    for host, service in _inventory_services(inventory):
+    metrics = metrics if metrics is not None else RunMetrics()
+    endpoints = metrics.track("NVD", _inventory_services(inventory))
+    tasks = Progress(console=Console(stderr=True), disable=not progress)
+    for host, service in tasks.track(endpoints, description="Checking NVD evidence", total=sum(
+        len(host.services) for host in inventory.hosts
+    )):
         endpoint = str(host.ip), service.protocol, service.port
         if not enabled or service.state != "open" or not (service.product or service.version or service.cpes):
             reason = "Advisory lookups disabled" if not enabled else (
@@ -272,18 +307,24 @@ def _advisories(
         matches.extend((host, service, advisory) for advisory in result.advisories)
 
     findings.extend(_os_identity_review(ip, services, exposure) for ip, services in os_services.items())
+    for item in coverage:
+        if item.status in {"skipped", "failed"}:
+            metrics.stages["NVD"].errors[item.status] += 1
     catalog = None
-    if matches:
-        try:
-            catalog = load_kev()
-        except (KevError, OSError, sqlite3.Error) as exc:
-            warnings.append(f"KEV cross-check unavailable: {exc}")
-        if catalog is not None and catalog.warning:
-            warnings.append(catalog.warning)
-    for host, service, advisory in matches:
-        if catalog is not None:
-            advisory = catalog.annotate(advisory)
-        findings.append(ReportFinding.from_advisory(host, service, advisory, exposure))
+    with metrics.measure("KEV", len(matches)) as stage:
+        if matches:
+            try:
+                catalog = load_kev()
+            except (KevError, OSError, sqlite3.Error) as exc:
+                stage.errors[type(exc).__name__] += 1
+                warnings.append(f"KEV cross-check unavailable: {exc}")
+            if catalog is not None and catalog.warning:
+                stage.errors["catalog warning"] += 1
+                warnings.append(catalog.warning)
+        for host, service, advisory in matches:
+            if catalog is not None:
+                advisory = catalog.annotate(advisory)
+            findings.append(ReportFinding.from_advisory(host, service, advisory, exposure))
     return findings, catalog, coverage
 
 
