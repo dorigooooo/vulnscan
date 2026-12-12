@@ -14,6 +14,10 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from jinja2 import Environment, StrictUndefined
+from rich import box
+from rich.console import Console
+from rich.table import Table
+from rich.text import Text
 
 from .inventory import HostEvidence, Inventory, ServiceEvidence, Transport
 from .kev import KevCatalog
@@ -22,9 +26,11 @@ from .targets import Address
 from .vulndb import NVD_ATTRIBUTION, CveMatch
 
 _SEVERITIES = ("Critical", "High", "Medium", "Low", "Info", "Unrated")
+_SEVERITY_STYLES = {"Critical": "bold red", "High": "red", "Medium": "yellow", "Low": "cyan", "Info": "dim"}
 _CSV_COLUMNS = (
     "ip", "protocol", "port", "rule_id", "title", "severity", "status", "kev_status",
     "cvss_score", "cvss_source", "cpe_name", "description", "review_reason", "evidence", "remediation",
+    "product", "version",
 )
 
 
@@ -33,8 +39,8 @@ class ReportFinding:
     """A configuration or advisory finding with its original evidence."""
 
     ip: Address
-    port: int
-    protocol: Transport
+    port: int | None
+    protocol: Transport | None
     rule_id: str
     title: str
     severity: Severity | None
@@ -46,6 +52,8 @@ class ReportFinding:
     cvss_source: str | None = None
     cpe_name: str | None = None
     description: str | None = None
+    product: str | None = None
+    version: str | None = None
 
     @classmethod
     def from_configuration(cls, finding: ConfigurationFinding) -> ReportFinding:
@@ -53,6 +61,7 @@ class ReportFinding:
         return cls(
             finding.ip, finding.port, finding.protocol, finding.rule_id, finding.title,
             finding.severity, finding.evidence, finding.remediation,
+            product=finding.product, version=finding.version,
         )
 
     @classmethod
@@ -60,6 +69,7 @@ class ReportFinding:
         cls, host: HostEvidence, service: ServiceEvidence, advisory: CveMatch, exposure: Exposure
     ) -> ReportFinding:
         """Attach an NVD advisory association to its imported endpoint."""
+        cpe = _application_cpe(advisory.cpe_name)
         return cls(
             ip=host.ip,
             port=service.port,
@@ -76,6 +86,8 @@ class ReportFinding:
             cvss_source=advisory.cvss_source,
             cpe_name=advisory.cpe_name,
             description=advisory.description,
+            product=service.product or (cpe[1].replace("_", " ") if cpe else None),
+            version=service.version or (cpe[2] if cpe else None),
         )
 
     def as_dict(self) -> dict:
@@ -105,6 +117,56 @@ class ReportFiles:
     json: Path
     csv: Path
     html: Path
+
+    def as_dict(self) -> dict[str, str]:
+        """Return paths suitable for console output and JSON serialization."""
+        return {"json": str(self.json), "csv": str(self.csv), "html": str(self.html)}
+
+
+def print_summary(files: ReportFiles, findings: Iterable[ReportFinding], *, exposure: Exposure) -> None:
+    """Display a compact assessment summary with Rich."""
+    console = Console()
+    items = sorted((finding.as_dict() for finding in findings), key=_risk_order)
+    console.print(Text(f"Assessment summary ({exposure.value} exposure)", style="bold"))
+    counts = Table(box=box.SIMPLE_HEAD)
+    counts.add_column("Severity")
+    counts.add_column("Confirmed", justify="right")
+    counts.add_column("Needs review", justify="right")
+    for severity, count in _counts(items).items():
+        counts.add_row(Text(severity, style=_SEVERITY_STYLES.get(severity, "")), str(count["confirmed"]), str(count["review"]))
+    console.print(counts)
+
+    if items:
+        console.print(Text("Top findings", style="bold"))
+        top = Table(box=None, collapse_padding=True, pad_edge=False)
+        top.add_column("IP", overflow="fold", min_width=min(15, max(len(item["ip"]) for item in items[:10])))
+        top.add_column("Port", no_wrap=True)
+        top.add_column("Product", no_wrap=True, overflow="ellipsis", max_width=max(12, console.width // 4))
+        top.add_column("Rule / CVE", overflow="fold", min_width=12)
+        top.add_column("Severity", no_wrap=True)
+        status_width = 12 if any(item["review_reason"] for item in items[:10]) else 9
+        top.add_column("Status", no_wrap=True, min_width=status_width)
+        for item in items[:10]:
+            port = f"{item['protocol']}/{item['port']}" if item["port"] is not None else "Host"
+            product = " ".join(value for value in (item["product"], item["version"]) if value) or "-"
+            top.add_row(
+                _terminal_text(item["ip"]), _terminal_text(port), _terminal_text(product),
+                _terminal_text(item["rule_id"]), Text(item["severity"], style=_SEVERITY_STYLES.get(item["severity"], "")),
+                Text("Needs review" if item["review_reason"] else "Confirmed"),
+            )
+        console.print(top)
+        if len(items) > 10:
+            console.print(f"Showing 10 of {len(items)} findings. See the reports for the full list.")
+    else:
+        console.print("No findings were generated.")
+    console.print(Text("Reports", style="bold"))
+    for name, path in files.as_dict().items():
+        console.print(Text.assemble((f"  {name.upper()}  ", "bold"), _terminal_text(path)), soft_wrap=True)
+
+
+def _terminal_text(value: str) -> Text:
+    # Imported strings are literal text. Drop control characters that can affect a terminal.
+    return Text("".join(character if character.isprintable() else " " for character in value))
 
 
 def write_reports(
@@ -137,7 +199,8 @@ def write_reports(
         "hosts": hosts,
         "findings": items,
     }
-    sections = _host_sections(hosts, items)
+    groups = _advisory_groups(items)
+    sections = _host_sections(hosts, items, groups)
     summary = _counts(items)
     report["summary"] = {
         "host_count": len(sections),
@@ -160,7 +223,7 @@ def write_reports(
         json_path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
         _write_csv(csv_path, items)
         html_path.write_text(
-            _HTML.render(report=report, sections=sections, top_risks=items[:10]),
+            _HTML.render(report=report, sections=sections, top_risks=_top_risks(items, groups)),
             encoding="utf-8", errors="backslashreplace",
         )
         try:
@@ -190,7 +253,7 @@ def _catalog_metadata(catalog: KevCatalog | None) -> dict | None:
 def _risk_order(item: dict) -> tuple:
     return (
         _SEVERITIES.index(item["severity"]), not bool(item["kev_status"]),
-        bool(item["review_reason"]), item["ip"], item["protocol"], item["port"], item["rule_id"],
+        bool(item["review_reason"]), item["ip"], item["protocol"] or "", item["port"] or 0, item["rule_id"],
     )
 
 
@@ -202,23 +265,101 @@ def _counts(findings: Iterable[dict]) -> dict[str, dict[str, int]]:
     return counts
 
 
-def _host_sections(hosts: list[dict], findings: list[dict]) -> list[dict]:
+def _application_cpe(value: str | None) -> tuple[str, str, str, str] | None:
+    parts = value.split(":", 7) if value else []
+    if len(parts) == 8 and parts[:3] == ["cpe", "2.3", "a"]:
+        return parts[3], parts[4], parts[5], parts[6]
+    return None
+
+
+def _group_key(item: dict) -> tuple[str, ...] | None:
+    if not item["rule_id"].startswith("CVE-"):
+        return None
+    cpe = _application_cpe(item["cpe_name"])
+    if cpe:
+        return item["ip"], "cpe", *cpe
+    if item["product"] and item["version"]:
+        return item["ip"], "label", item["product"].casefold(), item["version"].casefold()
+    return None
+
+
+def _advisory_groups(items: list[dict]) -> dict[tuple[str, ...], dict]:
+    by_product: dict[tuple[str, ...], list[dict]] = defaultdict(list)
+    for item in items:
+        key = _group_key(item)
+        if key is not None:
+            by_product[key].append(item)
+
+    groups = {}
+    for key, findings in by_product.items():
+        if len(findings) < 2:
+            continue
+        first = findings[0]
+        cpe = _application_cpe(first["cpe_name"])
+        product = first["product"] or (cpe[1].replace("_", " ") if cpe else "Application")
+        version = first["version"] or (cpe[2] if cpe else "")
+        endpoints = {_endpoint_label(item) for item in findings}
+        confirmed = [item for item in findings if not item["review_reason"]]
+        review = [item for item in findings if item["review_reason"]]
+        groups[key] = {
+            "title": f"{product} {version}".strip(),
+            "cve_count": len({item["rule_id"] for item in findings}),
+            "endpoint": next(iter(endpoints)) if len(endpoints) == 1 else f"{first['ip']} · {len(endpoints)} endpoints",
+            "severity": first["severity"],
+            "status": f"{len(confirmed)} confirmed · {len(review)} need review",
+            "kev_status": next((item["kev_status"] for item in findings if item["kev_status"]), None),
+            "confirmed": confirmed,
+            "review": review,
+        }
+    return groups
+
+
+def _endpoint_label(item: dict) -> str:
+    if item["port"] is None:
+        return f"{item['ip']} · host-wide"
+    return f"{item['ip']} · {item['protocol']}/{item['port']}"
+
+
+def _top_risks(items: list[dict], groups: dict[tuple[str, ...], dict]) -> list[dict]:
+    rows = []
+    shown = set()
+    for item in items:
+        key = _group_key(item)
+        if key is not None and key in groups:
+            if key in shown:
+                continue
+            rows.append(groups[key])
+            shown.add(key)
+        else:
+            rows.append({**item, "endpoint": _endpoint_label(item), "cve_count": 0})
+        if len(rows) == 10:
+            break
+    return rows
+
+
+def _host_sections(hosts: list[dict], findings: list[dict], groups: dict[tuple[str, ...], dict]) -> list[dict]:
     observations = defaultdict(list)
     by_host = defaultdict(list)
     for host in hosts:
         observations[host["ip"]].append(host)
     for finding in findings:
         by_host[finding["ip"]].append(finding)
+    grouped_by_host = defaultdict(list)
+    for key, group in groups.items():
+        grouped_by_host[key[0]].append(group)
     sections = []
     for ip in observations.keys() | by_host.keys():
         items = by_host[ip]
         records = observations[ip]
+        ungrouped = [item for item in items if _group_key(item) not in groups]
         sections.append({
             "ip": ip,
             "hostnames": tuple(dict.fromkeys(name for host in records for name in host["hostnames"])),
             "records": records,
-            "confirmed": [item for item in items if not item["review_reason"]],
-            "review": [item for item in items if item["review_reason"]],
+            "confirmed": [item for item in ungrouped if not item["review_reason"]],
+            "review": [item for item in ungrouped if item["review_reason"]],
+            "review_count": sum(bool(item["review_reason"]) for item in items),
+            "advisory_groups": grouped_by_host[ip],
             "counts": _counts(items),
         })
     return sorted(sections, key=_host_order)
@@ -288,7 +429,7 @@ _HTML = _JINJA.from_string("""<!doctype html>
 {% macro finding(item, review=false) %}
   <div class="finding{% if review %} review{% endif %}">
     <h4>{{ item.title }}{% if item.title != item.rule_id %} <code>{{ item.rule_id }}</code>{% endif %}</h4>
-    <p><strong class="{{ item.severity | lower }}">{{ item.severity }}</strong> · {{ item.protocol }}/{{ item.port }}
+    <p><strong class="{{ item.severity | lower }}">{{ item.severity }}</strong> · {% if item.port is none %}Host-wide{% else %}{{ item.protocol }}/{{ item.port }}{% endif %}
       {% if item.kev_status %} · <strong class="tag">{{ item.kev_status }}</strong>{% endif %}
       {% if item.cvss_score is not none %} · CVSS v3.1 {{ item.cvss_score }}{% if item.cvss_source %} ({{ item.cvss_source }}){% endif %}{% endif %}</p>
     {% if item.description %}<p>{{ item.description }}</p>{% endif %}
@@ -329,7 +470,7 @@ _HTML = _JINJA.from_string("""<!doctype html>
     {% if top_risks %}<div class="table-wrap"><table>
       <thead><tr><th scope="col">Finding</th><th scope="col">Endpoint</th><th scope="col">Severity</th><th scope="col">Status</th></tr></thead>
       <tbody>{% for item in top_risks %}
-        <tr><td>{{ item.title }}</td><td>{{ item.ip }} · {{ item.protocol }}/{{ item.port }}</td>
+        <tr><td>{{ item.title }}{% if item.cve_count %} · {{ item.cve_count }} CVE{% if item.cve_count != 1 %}s{% endif %}{% endif %}</td><td>{{ item.endpoint }}</td>
           <td class="{{ item.severity | lower }}">{{ item.severity }}</td>
           <td>{{ item.status }}{% if item.kev_status %} · <strong class="tag">{{ item.kev_status }}</strong>{% endif %}</td></tr>
       {% endfor %}</tbody>
@@ -340,7 +481,7 @@ _HTML = _JINJA.from_string("""<!doctype html>
       <tbody>{% for host in sections %}
         <tr><th scope="row"><a href="#host-{{ loop.index }}">{{ host.ip }}</a></th>
           {% for count in host.counts.values() %}<td>{{ count.confirmed + count.review }}</td>{% endfor %}
-          <td>{{ host.review | length }}</td></tr>
+          <td>{{ host.review_count }}</td></tr>
       {% endfor %}</tbody>
     </table></div>{% else %}<p>No hosts were imported.</p>{% endif %}
   </section>
@@ -349,10 +490,21 @@ _HTML = _JINJA.from_string("""<!doctype html>
     {% for host in sections %}<article class="host" id="host-{{ loop.index }}">
       <h3>{{ host.ip }}</h3>
       {% if host.hostnames %}<p>Hostnames {{ host.hostnames | join(", ") }}</p>{% endif %}
-      <h4>Confirmed findings</h4>
-      {% for item in host.confirmed %}{{ finding(item) }}{% else %}<p>None recorded.</p>{% endfor %}
-      <h4>Findings needing review</h4>
-      {% for item in host.review %}{{ finding(item, true) }}{% else %}<p>None recorded.</p>{% endfor %}
+      {% if host.confirmed or not host.advisory_groups %}<h4>Confirmed findings</h4>
+      {% for item in host.confirmed %}{{ finding(item) }}{% else %}<p>None recorded.</p>{% endfor %}{% endif %}
+      {% if host.review or not host.advisory_groups %}<h4>Findings needing review</h4>
+      {% for item in host.review %}{{ finding(item, true) }}{% else %}<p>None recorded.</p>{% endfor %}{% endif %}
+      {% if host.advisory_groups %}<h4>Product advisories</h4>
+        {% for group in host.advisory_groups %}<details>
+          <summary><strong>{{ group.title }}</strong> · {{ group.cve_count }} CVE{% if group.cve_count != 1 %}s{% endif %}
+            · <strong class="{{ group.severity | lower }}">{{ group.severity }}</strong>
+            {% if group.kev_status %} · <strong class="tag">{{ group.kev_status }}</strong>{% endif %}</summary>
+          {% if group.confirmed %}<p><strong>Confirmed matches</strong></p>
+          {% for item in group.confirmed %}{{ finding(item) }}{% endfor %}{% endif %}
+          {% if group.review %}<p><strong>Needs review</strong></p>
+          {% for item in group.review %}{{ finding(item, true) }}{% endfor %}{% endif %}
+        </details>{% endfor %}
+      {% endif %}
       {% for record in host.records %}
         <details><summary>Imported service evidence · host status {{ record.status }}</summary>
         {% for service in record.services %}

@@ -77,6 +77,7 @@ class TlsSmokeTests(TestCase):
             with redirect_stdout(StringIO()) as output:
                 self.assertEqual(main([
                     str(path), "--exposure", "external", "--output", str(Path(folder) / "reports"),
+                    "--json-stdout",
                 ]), 0)
         findings = json.loads(output.getvalue())["findings"]
         self.assertEqual({item["rule_id"] for item in findings}, {

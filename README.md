@@ -47,7 +47,7 @@ Use `--no-advisories` for configuration and TLS checks without NVD or KEV reques
    vulnscan scan.xml --scope 192.0.2.0/24 --exclude 192.0.2.1
    ```
 
-3. Open the generated `.html` file in your browser. Its path appears in the CLI output under `reports.html`. The default output directory is `reports/`. The companion JSON preserves the imported evidence and findings, and the CSV contains one row per finding.
+3. Open the `.html` file listed in the terminal summary. The default output directory is `reports/`. The companion JSON preserves the imported evidence and findings, and the CSV contains one row per finding. Use `--json-stdout` to print the full findings and report paths as JSON for a script.
 4. Import a later collection from the same vantage point and with the same scope. Substitute the two generated report paths, oldest first.
 
    ```text
@@ -82,6 +82,7 @@ The listed scores are CVSS v3.1 base scores. Local configuration rules assign se
 - **Exposure.** `--exposure internal` is the default. Choose `--exposure external` for evidence from an external vantage point. It raises database, RDP, and VNC listener findings to High and records the setting in each finding.
 - **KEV.** A CVE listed by CISA is labeled **ACTIVELY EXPLOITED** and raised to Critical in the report. The original CVSS score and review status are preserved. The flag describes exploitation evidence for the CVE. [CISA KEV catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog)
 - **Needs review.** Inferred identities and conditional matches are shown separately from confirmed matches. Verify the installed build and the advisory's applicability before treating a candidate as a confirmed match.
+- **Grouping.** OS-only CPE evidence produces one informational review finding per host. The HTML report groups repeated CVEs for the same host, product, and version while keeping each advisory's evidence and remediation available.
 - **Diff.** Explicit closure establishes that an endpoint exposure was resolved. Missing, filtered, and conflicting observations are listed under `coverage_changes`. Verify installed patches against vendor evidence.
 
 For comparisons while a port remains open, record the same `http.url` and `http.method` when a method is available. For TLS, include `tls.server_name` when the collector used SNI and `tls.rejected_protocols` when a deprecated version was explicitly tested and rejected.

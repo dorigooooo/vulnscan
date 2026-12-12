@@ -99,13 +99,48 @@ def test_reports_rank_hosts_limit_top_risks_and_separate_review(tmp_path):
     assert "Findings needing review" in html and "Conditional match" in html
 
 
+def test_html_groups_cves_by_host_and_version_without_collapsing_data_exports(tmp_path):
+    other = ip_address("198.51.100.20")
+    inventory = Inventory(tmp_path / "assets.json", (HostEvidence(ASSET), HostEvidence(other)))
+
+    def cve(number, *, ip=ASSET, version="2.4.59", port=443, review=None):
+        cve_id = f"CVE-2099-{number}"
+        return ReportFinding(
+            ip, port, "tcp", cve_id, cve_id, Severity.CRITICAL, ("Recorded build",), "Verify installed build",
+            review_reason=review, cpe_name=f"cpe:2.3:a:apache:http_server:{version}:*:*:*:*:*:*:*",
+            product="Apache httpd", version=version,
+        )
+
+    group = [cve(number, port=443 if number % 2 else 8443, review="Conditional match" if number == 1010 else None)
+             for number in range(1000, 1012)]
+    files = write_reports(inventory, [
+        *group, cve(1020, version="2.4.60"), cve(1021, ip=other),
+        ReportFinding(other, 23, "tcp", "service.telnet", "Telnet listener", Severity.HIGH, ("Open port",), "Use SSH"),
+    ], output_dir=tmp_path / "reports")
+    document = json.loads(files.json.read_text(encoding="utf-8"))
+    assert document["summary"]["by_severity"]["Critical"] == {"confirmed": 13, "review": 1}
+    assert len(document["findings"]) == 15
+    with files.csv.open(encoding="utf-8-sig", newline="") as stream:
+        assert len(list(csv.DictReader(stream))) == 15
+    html = files.html.read_text(encoding="utf-8")
+    top = html.split("<h3>Top 10 risks</h3>", 1)[1].split("<h3>Hosts ranked by risk</h3>", 1)[0]
+    assert top.count("Apache httpd 2.4.59 · 12 CVEs") == 1
+    assert "11 confirmed · 1 need review" in top
+    assert "192.0.2.20 · 2 endpoints" in top
+    assert "Telnet listener" in top and "CVE-2099-1020" in top and "CVE-2099-1021" in top
+    assert "CVE-2099-1000" not in top and "CVE-2099-1010" not in top
+    assert html.count("<summary><strong>Apache httpd 2.4.59</strong> · 12 CVEs") == 1
+    assert "CVE-2099-1010" in html and "Conditional match" in html
+
+
 @pytest.mark.parametrize("kev_online", [True, False])
 def test_cli_runs_local_nvd_and_kev_checks_with_mocked_network(tmp_path, monkeypatch, capsys, kev_online):
     monkeypatch.chdir(tmp_path)
     inventory = tmp_path / "assets.json"
     entries = [
         {"port": 23, "state": "open", "name": "telnet"},
-        {"port": 443, "state": "open", "product": "Apache httpd", "version": "2.4.59", "cpes": [CPE],
+        {"port": 443, "state": "open", "product": "Apache httpd", "version": "2.4.59",
+         "cpes": [CPE, "cpe:/o:example:operating_system"],
          "tls": {"protocols": ["TLS 1.0"]}},
         {"port": 8443, "state": "open", "product": "Apache httpd", "version": "2.4.59"},
         {"port": 9000, "state": "open", "product": "Unknown product", "version": "2.4.59"},
@@ -125,7 +160,7 @@ def test_cli_runs_local_nvd_and_kev_checks_with_mocked_network(tmp_path, monkeyp
     monkeypatch.setattr(kev, "urlopen", cisa_open)
     monkeypatch.setattr(cli, "load_kev", lambda: kev.load_kev(tmp_path / "kev.sqlite3"))
 
-    assert cli.main([str(inventory), "--exposure", "external"]) == 0
+    assert cli.main([str(inventory), "--exposure", "external", "--json-stdout"]) == 0
     out = capsys.readouterr()
     written = json.loads(out.out)["reports"]
     assert all(Path(path).parent == Path("reports") and Path(path).is_file() for path in written.values())
@@ -154,7 +189,7 @@ def test_cli_configuration_only_mode_skips_advisory_sources(tmp_path, monkeypatc
     monkeypatch.setattr(cli, "NvdClient", blocked)
     monkeypatch.setattr(cli, "load_kev", blocked)
     output = tmp_path / "separate-output"
-    assert cli.main([str(inventory), "--no-advisories", "--output", str(output)]) == 0
+    assert cli.main([str(inventory), "--no-advisories", "--output", str(output), "--json-stdout"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert {finding["rule_id"] for finding in result["findings"]} == {"tls.certificate.self-signed"}
     assert all(Path(path).parent == output for path in result["reports"].values())

@@ -26,11 +26,14 @@ class DiffError(ValueError):
     """A report could not be read or did not contain a supported schema."""
 
 
-@dataclass(frozen=True, order=True, slots=True)
+@dataclass(frozen=True, slots=True)
 class _Endpoint:
     ip: str
-    protocol: str
-    port: int
+    protocol: str | None
+    port: int | None
+
+    def sort_key(self) -> tuple[str, str, int]:
+        return self.ip, self.protocol or "", self.port or 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,9 +130,11 @@ def _address(value: object) -> str:
     return str(ip_address(value))
 
 
-def _endpoint(ip: str, record: dict) -> _Endpoint:
+def _endpoint(ip: str, record: dict, *, allow_host: bool = False) -> _Endpoint:
     port = record.get("port")
     protocol = record.get("protocol")
+    if allow_host and port is None and protocol is None and "port" in record and "protocol" in record:
+        return _Endpoint(ip, None, None)
     if type(port) is not int or not 1 <= port <= 65535 or protocol not in _TRANSPORTS:
         raise DiffError("expected an endpoint with a valid transport and port")
     return _Endpoint(ip, protocol, port)
@@ -152,7 +157,7 @@ def _read_ports(host_records: list[dict]) -> tuple[set[str], dict[_Endpoint, lis
 def _read_findings(records: list[dict]) -> dict[tuple[_Endpoint, str], dict]:
     findings: dict[tuple[_Endpoint, str], dict] = {}
     for record in records:
-        endpoint = _endpoint(_address(record.get("ip")), record)
+        endpoint = _endpoint(_address(record.get("ip")), record, allow_host=True)
         rule_id = record.get("rule_id")
         if not isinstance(rule_id, str) or not rule_id.strip():
             raise DiffError("findings must have a nonempty rule_id")
@@ -173,7 +178,7 @@ def _read_findings(records: list[dict]) -> dict[tuple[_Endpoint, str], dict]:
 
 def _compare_ports(old: _Snapshot, new: _Snapshot, same_exposure: bool) -> tuple[list, list, list]:
     opened, closed, coverage = [], [], []
-    for endpoint in sorted(old.ports.keys() | new.ports.keys()):
+    for endpoint in sorted(old.ports.keys() | new.ports.keys(), key=_Endpoint.sort_key):
         before, after = old.states(endpoint), new.states(endpoint)
         if before == after:
             continue
@@ -189,7 +194,8 @@ def _compare_ports(old: _Snapshot, new: _Snapshot, same_exposure: bool) -> tuple
 
 def _compare_findings(old: _Snapshot, new: _Snapshot, same_exposure: bool) -> tuple[list, list, list, list]:
     added, fixed, coverage, changed = [], [], [], []
-    for endpoint, rule_id in sorted(old.findings.keys() | new.findings.keys()):
+    keys = old.findings.keys() | new.findings.keys()
+    for endpoint, rule_id in sorted(keys, key=lambda pair: (*pair[0].sort_key(), pair[1])):
         previous = old.findings.get((endpoint, rule_id))
         current = new.findings.get((endpoint, rule_id))
         identity = {**asdict(endpoint), "rule_id": rule_id}

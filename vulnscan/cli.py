@@ -6,15 +6,16 @@ import argparse
 import json
 import sqlite3
 import sys
+from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 
 from .diff import DiffError, compare_reports
 from .inventory import HostEvidence, Inventory, InventoryError, ServiceEvidence, load_inventory
 from .kev import KevCatalog, KevError, load_kev
-from .report import ReportFinding, identity_evidence, write_reports
-from .services import Exposure, configuration_findings
-from .targets import ScopeError, parse_scope
+from .report import ReportFinding, identity_evidence, print_summary, write_reports
+from .services import Exposure, Severity, configuration_findings
+from .targets import Address, ScopeError, parse_scope
 from .tls_check import tls_findings
 from .vulndb import CveMatch, NvdClient, NvdError, match_product
 
@@ -33,6 +34,7 @@ def main(argv: Sequence[str] | None = None) -> int:
   vulnscan assets.json --scope 2001:db8::/64 --force
   vulnscan scan.xml --exposure external --output assessment-reports
   vulnscan assets.json --no-advisories
+  vulnscan scan.xml --json-stdout
   vulnscan --diff old.json new.json""",
     )
     parser.add_argument("inventory", nargs="?", help="Local JSON or Nmap XML inventory file")
@@ -63,11 +65,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--no-advisories", action="store_true", help="Run local configuration and TLS checks only"
     )
+    parser.add_argument(
+        "--json-stdout", action="store_true", help="Print the full findings JSON instead of the terminal summary"
+    )
     args = parser.parse_args(argv)
     if args.diff is not None:
         if args.inventory is not None or any((
             args.scope, args.targets_file is not None, args.exclude, args.force,
-            args.exposure is not None, args.output is not None, args.no_advisories,
+            args.exposure is not None, args.output is not None, args.no_advisories, args.json_stdout,
         )):
             parser.error("--diff takes two report paths and cannot be combined with inventory assessment options")
         try:
@@ -117,11 +122,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     except (OSError, ValueError) as exc:
         parser.error(f"Could not write reports: {exc}")
-    print(json.dumps({
-        "exposure": exposure,
-        "findings": [finding.as_dict() for finding in findings],
-        "reports": {"json": str(files.json), "csv": str(files.csv), "html": str(files.html)},
-    }, indent=2))
+    if args.json_stdout:
+        print(json.dumps({
+            "exposure": exposure,
+            "findings": [finding.as_dict() for finding in findings],
+            "reports": files.as_dict(),
+        }, indent=2))
+    else:
+        print_summary(files, findings, exposure=exposure)
     return 0
 
 
@@ -157,22 +165,28 @@ def _advisories(
 ) -> tuple[list[ReportFinding], KevCatalog | None]:
     findings: list[ReportFinding] = []
     matches: list[tuple[HostEvidence, ServiceEvidence, CveMatch]] = []
+    os_services: dict[Address, list[ServiceEvidence]] = defaultdict(list)
     failed_cpes: set[str] = set()
     client: NvdClient | None = None
+    nvd_unavailable = False
     for host, service in _identified_services(inventory):
         product = match_product(service)
         cpe_name = product.cpe_name
         if cpe_name is None:
-            findings.append(_identity_review(host, service, exposure, product.review_reason))
+            if service.cpes and all(cpe.casefold().startswith(("cpe:/o:", "cpe:2.3:o:")) for cpe in service.cpes):
+                os_services[host.ip].append(service)
+            else:
+                findings.append(_identity_review(host, service, exposure, product.review_reason))
             continue
-        if cpe_name in failed_cpes:
+        if nvd_unavailable or cpe_name in failed_cpes:
             continue
         if client is None:
             try:
                 client = NvdClient()
             except (OSError, sqlite3.Error) as exc:
                 warnings.append(f"NVD lookups are unavailable: {exc}")
-                break
+                nvd_unavailable = True
+                continue
         try:
             result = client.lookup(service)
         except (NvdError, OSError, sqlite3.Error) as exc:
@@ -183,6 +197,7 @@ def _advisories(
             findings.append(_identity_review(host, service, exposure, product.review_reason))
         matches.extend((host, service, advisory) for advisory in result.advisories)
 
+    findings.extend(_os_identity_review(ip, services, exposure) for ip, services in os_services.items())
     catalog = None
     if matches:
         try:
@@ -211,6 +226,28 @@ def _identity_review(
         evidence=identity_evidence(service, exposure),
         remediation="Verify the installed product, version, and package build against authoritative inventory.",
         review_reason=reason or "The imported service could not be resolved to an exact CPE.",
+        product=service.product,
+        version=service.version,
+    )
+
+
+def _os_identity_review(ip: Address, services: Sequence[ServiceEvidence], exposure: Exposure) -> ReportFinding:
+    endpoints = sorted({(service.protocol, service.port) for service in services})
+    cpes = sorted({cpe for service in services for cpe in service.cpes})
+    return ReportFinding(
+        ip=ip,
+        port=None,
+        protocol=None,
+        rule_id="advisory.os-identity-review",
+        title="Operating system identity needs review",
+        severity=Severity.INFO,
+        evidence=(
+            f"Assessment exposure: {exposure.value}",
+            "Observed endpoints: " + ", ".join(f"{protocol}/{port}" for protocol, port in endpoints),
+            *(f"Imported OS CPE: {cpe}" for cpe in cpes),
+        ),
+        remediation="Verify the operating system, build, and patch level against authoritative host inventory.",
+        review_reason="The imported CPE identifies the host operating system. The application build remains unverified.",
     )
 
 

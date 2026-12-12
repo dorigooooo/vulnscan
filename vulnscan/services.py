@@ -39,6 +39,8 @@ class ConfigurationFinding:
     severity: Severity
     evidence: tuple[str, ...]
     remediation: str
+    product: str | None = None
+    version: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,6 +155,8 @@ class ConfigurationRule:
             severity=severity,
             evidence=(*evidence, f"Assessment exposure: {exposure.value}"),
             remediation=self.remediation,
+            product=service.product,
+            version=service.version,
         )
 
 

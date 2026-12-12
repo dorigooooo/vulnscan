@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from ipaddress import ip_address
 from unittest.mock import Mock
@@ -158,3 +159,19 @@ def test_diff_cli_is_offline_and_handles_invalid_arguments(tmp_path, monkeypatch
     assert error.value.code == 2
     assert "schema_version 1" in capsys.readouterr().err
     blocked.assert_not_called()
+
+
+def test_host_wide_os_review_is_stable_across_port_changes(tmp_path):
+    review = ReportFinding(ASSET, None, None, "advisory.os-identity-review", "OS identity review", Severity.INFO,
+                           ("Observed endpoints: tcp/135",), "Verify OS version", review_reason="OS-level CPE")
+    before = HostEvidence(ASSET, services=(ServiceEvidence(135, "open"), ServiceEvidence(445, "closed")))
+    after = HostEvidence(ASSET, services=(ServiceEvidence(135, "closed"), ServiceEvidence(445, "open")))
+    old = report_path(tmp_path, OLD_DATE, [before], [review, rule(135)])
+    updated = replace(review, evidence=("Observed endpoints: tcp/445",))
+    new = report_path(tmp_path, NEW_DATE, [after], [updated])
+    changes = compare_reports(old, new)
+    assert [item["port"] for item in changes["closed_ports"]] == [135]
+    assert [item["port"] for item in changes["new_ports"]] == [445]
+    assert [item["rule_id"] for item in changes["fixed_findings"]] == ["service.telnet"]
+    assert not changes["new_findings"] and not changes["changed_findings"]
+    assert not changes["coverage_changes"]["findings"]

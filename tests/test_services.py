@@ -94,7 +94,7 @@ class ServicesSmokeTests(TestCase):
             for args, exposure, severity in (([], "internal", "Medium"),
                                              (["--exposure", "external"], "external", "High")):
                 with self.subTest(exposure=exposure), redirect_stdout(StringIO()) as output:
-                    self.assertEqual(main([str(path), "--output", str(Path(folder) / "reports"), *args]), 0)
+                    self.assertEqual(main([str(path), "--output", str(Path(folder) / "reports"), "--json-stdout", *args]), 0)
                     document = json.loads(output.getvalue())
                     self.assertEqual(document["exposure"], exposure)
                     finding, = document["findings"]
