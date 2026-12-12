@@ -7,6 +7,7 @@
 .env
 OVERNIGHT_NOTES.md
 OVERNIGHT_NOTES_2.md
+FORTIGATE_NOTES.md
 vulnscan.toml
 
 # scan data and reports - never commit client data
@@ -19,6 +20,7 @@ scans/
 
 # Documentation and synthetic test fixtures are safe to track.
 !docs/**
+*.conf
 !tests/fixtures/**
 
 __pycache__/
