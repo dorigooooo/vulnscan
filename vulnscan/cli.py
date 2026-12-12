@@ -26,6 +26,7 @@ from .local import Parser, local_action, newest_xml, welcome
 from .metrics import RunMetrics
 from .report import ReportFinding, identity_evidence, print_summary, write_reports
 from .services import Exposure, Severity, configuration_findings
+from .settings import load_settings
 from .targets import Address, parse_scope
 from .tls_check import tls_findings
 from .triage import load_triage
@@ -42,8 +43,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         welcome()
         return 0
     if args_list[:1] == ["serve"]:
-        return _serve(args_list[1:])
-    if args_list[0] in {"doctor", "plan", "open", "compare"}:
+        return _serve(args_list[1:], debug=debug)
+    if args_list[0] in {"doctor", "plan", "open", "compare", "triage"}:
         result = local_action(args_list[0], args_list[1:], debug=debug)
         if isinstance(result, int):
             return result
@@ -62,6 +63,8 @@ def main(argv: Sequence[str] | None = None) -> int:
   vulnscan analyze
   vulnscan open
   vulnscan compare
+  vulnscan triage "192.0.2.10|tcp|23|service.telnet" --accept --reason "Accepted for lab" --days 90
+  vulnscan analyze --config vulnscan.toml
   vulnscan scan.xml
   vulnscan scan.xml --scope 192.0.2.0/24 --exclude 192.0.2.1
   vulnscan scan.xml --targets-file scope.txt
@@ -102,7 +105,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Assessment context (default: internal)",
     )
     parser.add_argument("--output", help="Report directory (default: reports)")
-    parser.add_argument("--scans-dir", default="scans", help="Look here for the newest XML when using analyze")
+    parser.add_argument("--scans-dir", help="Look here for the newest XML when using analyze (default: scans)")
+    parser.add_argument("--config", help="Read local defaults from this TOML file")
     parser.add_argument("--debug", action="store_true", help="Show tracebacks for reported errors")
     parser.add_argument("--devices", help="Merge a local Advanced IP Scanner CSV export")
     parser.add_argument("--vantage", help="Record the collection vantage point for report comparisons")
@@ -115,11 +119,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--metrics", action="store_true", help="Print rate, errors, and duration by stage")
     args = parser.parse_args(args_list)
-    if analyze and args.inventory is None and args.diff is None:
-        try:
-            args.inventory = str(newest_xml(Path(args.scans_dir)))
-        except (OSError, ValueError) as exc:
-            parser.error(f"{exc} To specify a file, run `vulnscan analyze PATH_TO.xml`.")
     metrics = RunMetrics()
     if args.diff is not None:
         if args.inventory is not None or any((
@@ -137,11 +136,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.metrics:
             metrics.print(stderr=True)
         return 0
+    try:
+        defaults = load_settings(args.config)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if analyze and args.inventory is None:
+        try:
+            args.inventory = str(newest_xml(Path(args.scans_dir or defaults.scans_dir)))
+        except (OSError, ValueError) as exc:
+            parser.error(f"{exc} To specify a file, run `vulnscan analyze PATH_TO.xml`.")
     if args.inventory is None:
         parser.error("supply an inventory file or --diff OLD_JSON NEW_JSON")
+    if not args.scope and args.targets_file is None:
+        args.scope = defaults.scope
+    args.exclude = args.exclude or defaults.exclude
     if args.force and not (args.scope or args.targets_file is not None):
         parser.error("--force requires --scope or --targets-file")
-    exposure = args.exposure if args.exposure is not None else Exposure.INTERNAL
+    exposure = args.exposure if args.exposure is not None else defaults.exposure
     try:
         with metrics.measure("import") as stage:
             inventory = load_inventory(args.inventory)
@@ -154,7 +165,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         with metrics.measure("scope", len(inventory.hosts)):
             inventory, scope_label = _filter_inventory(inventory, args.scope, args.targets_file, args.exclude, args.force)
         with metrics.measure("triage load") as stage:
-            decisions = load_triage(args.triage_file)
+            decisions = load_triage(args.triage_file or defaults.triage_file)
             stage.items = len(decisions)
     except ValueError as exc:
         parser.error(str(exc))
@@ -198,7 +209,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             inventory,
             findings,
             exposure=exposure,
-            output_dir=args.output if args.output is not None else "reports",
+            output_dir=args.output if args.output is not None else defaults.reports_dir,
             generated_at=assessment_time,
             advisory_lookup_enabled=not args.no_advisories,
             kev_catalog=catalog,
@@ -222,15 +233,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-def _serve(argv: Sequence[str]) -> int:
-    parser = argparse.ArgumentParser(prog="vulnscan serve", description="Browse saved reports in a read-only dashboard.")
-    parser.add_argument("--reports-dir", default="reports", help="Directory containing saved JSON reports")
+def _serve(argv: Sequence[str], *, debug: bool = False) -> int:
+    parser = Parser(prog="vulnscan serve", description="Browse saved reports in a read-only dashboard.")
+    parser.debug = debug
+    parser.add_argument("--reports-dir", help="Directory containing saved JSON reports")
+    parser.add_argument("--config", help="Read local defaults from this TOML file")
     parser.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=5000, help="TCP port (default: 5000)")
     parser.add_argument("--allow-remote", action="store_true", help="Allow an unauthenticated non-loopback bind")
     args = parser.parse_args(argv)
     try:
         address = ip_address(args.host)
+        reports_dir = args.reports_dir or load_settings(args.config).reports_dir
     except ValueError as exc:
         parser.error(str(exc))
     if not 1 <= args.port <= 65535:
@@ -243,7 +257,7 @@ def _serve(argv: Sequence[str]) -> int:
         if exc.name != "flask":
             raise
         parser.error("Install the dashboard extra with python -m pip install '.[dashboard]'")
-    app = create_app(args.reports_dir, allow_remote=not address.is_loopback)
+    app = create_app(reports_dir, allow_remote=not address.is_loopback)
     if not address.is_loopback:
         print("Warning: the dashboard exposes saved reports without authentication.", file=sys.stderr)
     app.run(host=str(address), port=args.port, debug=False, use_reloader=False)

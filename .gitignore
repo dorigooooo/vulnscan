@@ -9,6 +9,7 @@ __pycache__/
 .env
 OVERNIGHT_NOTES.md
 OVERNIGHT_NOTES_2.md
+vulnscan.toml
 
 # scan data and reports - never commit client data
 *.xml

@@ -7,7 +7,9 @@ import os
 import re
 import shutil
 import sqlite3
-import subprocess  # nosec B404 - runs the installed Nmap version command only.
+
+# Used only for the installed Nmap version command.
+import subprocess  # nosec B404
 import sys
 import traceback
 import webbrowser
@@ -17,7 +19,9 @@ from tempfile import TemporaryFile
 from typing import NoReturn
 
 from .kev import cache_status
+from .settings import load_settings
 from .targets import parse_scope
+from .triage import record_decision
 
 _REPORT = re.compile(r"vulnscan-\d{8}T\d{12}Z-[a-f0-9]{12}")
 
@@ -61,27 +65,44 @@ def local_action(command: str, argv: Sequence[str], *, debug: bool = False) -> l
     """Run an offline shortcut or return arguments for the legacy diff mode."""
     parser = Parser(prog=f"vulnscan {command}")
     parser.debug = debug
+    parser.add_argument("--config", help="Read local defaults from this TOML file")
     if command == "plan":
         parser.description = "Validate a range for an offline import."
         parser.add_argument("range", help="Authorized IP, CIDR, or inclusive dash range")
         parser.add_argument("--exclude", action="append", default=[])
         parser.add_argument("--force", action="store_true", help="Allow more than 65,536 addresses")
+    elif command == "triage":
+        parser.description = "Record a time-limited triage decision for a saved finding key."
+        parser.add_argument("finding_key")
+        disposition = parser.add_mutually_exclusive_group(required=True)
+        disposition.add_argument("--accept", dest="status", action="store_const", const="risk_accepted")
+        disposition.add_argument("--false-positive", dest="status", action="store_const", const="false_positive")
+        parser.add_argument("--reason", required=True)
+        parser.add_argument("--days", type=int, default=90)
+        parser.add_argument("--owner", default="Local analyst")
+        parser.add_argument("--triage-file")
     else:
-        parser.add_argument("--reports-dir", default="reports", help="Local directory containing report files")
+        parser.add_argument("--reports-dir", help="Local directory containing report files")
     if command == "compare":
         parser.add_argument("reports", nargs="*", metavar="REPORT_JSON")
     args = parser.parse_args(argv)
     try:
+        settings = load_settings(args.config)
+        if command == "triage":
+            path = record_decision(args.triage_file or settings.triage_file, args.finding_key,
+                                   args.status, args.reason, args.owner, args.days)
+            print(f"Recorded {args.status.replace('_', ' ')} in {path}")
+            return 0
         if command == "doctor":
-            return _doctor(Path(args.reports_dir))
+            return _doctor(Path(args.reports_dir or settings.reports_dir))
         if command == "plan":
-            scope = parse_scope([args.range], exclude=args.exclude, force=args.force)
+            scope = parse_scope([args.range], exclude=args.exclude or settings.exclude, force=args.force)
             print(f"{scope.address_count:,} addresses in scope")
             print("Included scope:", ", ".join(scope.address_ranges))
             print('Place authorized inventory in scans/ and run `vulnscan analyze`, '
                   'or run `vulnscan analyze PATH_TO.xml --scope "RANGE"`.')
             return 0
-        directory = Path(args.reports_dir)
+        directory = Path(args.reports_dir or settings.reports_dir)
         if command == "open":
             reports = saved_reports(directory, "html")
             if not reports:
@@ -110,7 +131,8 @@ def _doctor(directory: Path) -> int:
         print("Nmap is optional for existing inventories. On Windows, install with `winget install Insecure.Nmap`.")
     else:
         try:
-            result = subprocess.run(  # nosec B603 - PATH-resolved executable, fixed argument, no shell.
+            # PATH-resolved executable, fixed argument, and no shell.
+            result = subprocess.run(  # nosec B603
                 [binary, "--version"], capture_output=True, text=True, check=True, timeout=5,
             )
             print(result.stdout.splitlines()[0] if result.stdout else "Nmap is installed.")

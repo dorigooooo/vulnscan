@@ -50,3 +50,40 @@ def test_debug_turns_on_explicit_error_traceback(tmp_path, capsys):
         error = capsys.readouterr().err
         assert ("Traceback" in error) is traceback
         assert "vulnscan analyze PATH_TO.xml" in error
+
+
+def test_toml_defaults_and_triage_commands_preserve_saved_evidence(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    Path("vulnscan.toml").write_text(
+        'scope = ["192.0.2.10"]\nexposure = "external"\nreports_dir = "export"\ntriage_file = "decisions.json"\n',
+        encoding="utf-8",
+    )
+    inventory = Path("synthetic.json")
+    inventory.write_text(
+        '{"hosts":[{"ip":"192.0.2.10","services":[{"port":23,"state":"open","name":"telnet"}]},'
+        '{"ip":"192.0.2.11"}]}', encoding="utf-8",
+    )
+    key = "192.0.2.10|tcp|23|service.telnet"
+    assert cli.main(["triage", key, "--accept", "--reason", "Synthetic lab", "--days", "90"]) == 0
+    assert cli.main(["triage", "192.0.2.11|tcp|23|service.telnet", "--false-positive", "--reason", "Recorded twice"]) == 0
+    assert len(json.loads(Path("decisions.json").read_text(encoding="utf-8"))) == 2
+    capsys.readouterr()
+    assert cli.main(["analyze", str(inventory), "--exposure", "internal", "--no-advisories", "--json-stdout"]) == 0
+    output = json.loads(capsys.readouterr().out)
+    report = Path(output["reports"]["json"])
+    document = json.loads(report.read_text(encoding="utf-8"))
+    assert report.parent == Path("export")
+    assert document["exposure"] == "internal"
+    assert [host["ip"] for host in document["hosts"]] == ["192.0.2.10"]
+    assert document["findings"][0]["triage"]["reason"] == "Synthetic lab"
+
+
+def test_invalid_triage_input_preserves_existing_file(tmp_path, capsys):
+    file = tmp_path / "decisions.json"
+    file.write_text("broken", encoding="utf-8")
+    with pytest.raises(SystemExit, match="2"):
+        cli.main(["triage", "192.0.2.10|tcp|23|service.telnet", "--accept",
+                  "--reason", "Example", "--triage-file", str(file)])
+    assert "Invalid triage file" in capsys.readouterr().err
+    assert file.read_text(encoding="utf-8") == "broken"
+    assert not file.with_suffix(".json.lock").exists()
