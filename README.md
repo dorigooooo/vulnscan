@@ -167,6 +167,35 @@ Use `false_positive` for an incorrect match or `risk_accepted` for a documented 
 
 Nmap XML can provide recorded MAC addresses and manufacturer labels. Use `--devices asset-export.csv` to merge a local Advanced IP Scanner export by IP before applying the report scope. Inferred device types require both a vendor and a supporting open service. Locally administered MACs are marked as possibly randomized and receive no vendor attribution.
 
+## FortiGate firewall exposure
+
+`vulnscan analyze --fortigate PATH` reads a FortiOS text backup alongside the inventory. It examines recorded WAN interfaces and zones, address and service groups, and policy paths through virtual IPs (VIPs). It reads the backup locally and makes no connection to the firewall.
+
+In the FortiGate web interface, use **System > Configuration > Backup**. Some FortiOS versions put **Configuration > Backup** under the account menu. Choose the **FortiOS** format, turn **Encryption** off for this local copy, and enable **Password masking** when available. For a multi-VDOM appliance, use the export for the VDOM that covers the inventory. Keep the backup private, outside version control. [Fortinet backup instructions](https://docs.fortinet.com/document/fortigate/7.6.3/administration-guide/324674/backing-up-the-configuration) · [Fortinet VDOM backup instructions](https://docs.fortinet.com/document/fortigate/7.4.0/administration-guide/87472)
+
+Try the feature with the synthetic office fixture. It uses documentation addresses and a fictional camera. `--no-advisories` also suppresses public advisory lookups.
+
+```powershell
+py -m vulnscan.cli analyze tests/fixtures/fortigate-office-inventory.json --fortigate tests/fixtures/fortigate-office.conf --no-advisories --output reports/fortigate-demo --metrics
+py -m vulnscan.cli open --reports-dir reports/fortigate-demo
+py -m vulnscan.cli serve --reports-dir reports/fortigate-demo
+```
+
+Check **Firewall exposure** for policy IDs and VIP names. The demo shows a camera finding raised from High to Critical, a scheduled policy requiring review, an internal-only database finding, WAN administration settings, and a disabled risky policy.
+
+- **Internet-exposed** means the modeled configuration supports an eligible WAN path. It raises an assigned severity one level, capped at Critical. Original severity, CVSS, and review status remain visible.
+- **Possibly reachable** means the policy evidence is conditional or incomplete. Review the listed reasons, such as schedules, FQDNs, conflicting rules, or unverified routing.
+- **Internal only per firewall policy** means the modeled backup contained no matching enabled WAN accept path. Findings keep their severity and sort lower within the same severity and KEV status.
+
+Observed listener state is separate from the policy path. Check WAN selection, upstream access, local-in restrictions, current routes, and the live policy before relying on a label. Unsupported configurations such as central destination NAT, full multi-VDOM exports, and separate IPv6 policies need manual review. The feature was built and tested against synthetic FortiOS 7.x exports. Reports keep only the exposure classification, relevant object names, IDs, and supporting evidence.
+
+Interfaces with role `wan` or names such as `wan1` are detected automatically. Override the selection with `--wan-interfaces wan1,wan2` or repeat the flag. In an ignored local `vulnscan.toml`, you can set the same defaults.
+
+```toml
+fortigate = "C:/private/firewall.conf"
+wan_interfaces = ["wan1", "wan2"]
+```
+
 ## Read-only dashboard
 
 Install the dashboard extra with `python -m pip install '.[dashboard]'`, then run `vulnscan serve --reports-dir reports`. It uses Waitress when installed and otherwise uses Flask's built-in server. The browser opens automatically. Add `--no-browser` to keep startup in the terminal.
