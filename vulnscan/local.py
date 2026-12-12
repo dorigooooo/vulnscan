@@ -65,11 +65,16 @@ def saved_reports(directory: Path, extension: str) -> list[Path]:
 
 def _opened_label(path: Path) -> str:
     with path.open(encoding="utf-8", errors="replace") as stream:
-        match = re.search(r"<title>(.*?) · vulnscan</title>", stream.read(4096))
+        header = stream.read(16_384)
+    match = re.search(r"<title>(.*?) · vulnscan</title>", header)
     if match:
-        return "".join(char for char in unescape(match[1]) if char.isprintable())
-    order = saved_report_order(path)
-    return report_label(order[0]) if order else "Saved assessment"
+        label = unescape(match[1])
+    else:
+        order = saved_report_order(path)
+        vantage = re.search(r"<p>Scope [^<]* · Vantage ([^<]+)</p>", header)
+        collection = {"vantage": unescape(vantage[1])} if vantage else None
+        label = report_label(order[0], collection) if order else "Saved assessment"
+    return "".join(char for char in label if char.isprintable())
 
 
 def local_action(command: str, argv: Sequence[str], *, debug: bool = False) -> list[str] | int:

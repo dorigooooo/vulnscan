@@ -33,7 +33,8 @@ def test_local_shortcuts_use_newest_xml_and_assessment_time(tmp_path, capsys, mo
     os.utime(old, (1, 1))
     output = tmp_path / "reports"
     for args in ([str(old)], ["--scans-dir", str(scans)]):
-        assert cli.main(["analyze", *args, "--no-advisories", "--output", str(output), "--json-stdout"]) == 0
+        assert cli.main(["analyze", *args, "--no-advisories", "--output", str(output), "--json-stdout",
+                         "--vantage", "Synthetic lab"]) == 0
         paths = json.loads(capsys.readouterr().out)["reports"]
     assert json.loads(Path(paths["json"]).read_text(encoding="utf-8"))["inventory_source"] == str(new)
     open_browser = Mock(return_value=True)
@@ -43,11 +44,23 @@ def test_local_shortcuts_use_newest_xml_and_assessment_time(tmp_path, capsys, mo
     capsys.readouterr()
     assert cli.main(["compare", "--reports-dir", str(output), "--metrics"]) == 0
     captured = capsys.readouterr()
-    assert "Synthetic" not in json.loads(captured.out)["new_report"]
-    assert ".json" not in json.loads(captured.out)["new_report"]
+    label = json.loads(captured.out)["new_report"]
+    assert label.endswith(" · Synthetic lab") and ".json" not in label
     assert "Run health" in captured.err
     assert cli.main(["compare", "--reports-dir", str(output), "--json-stdout"]) == 0
     assert json.loads(capsys.readouterr().out)["new_report"] == paths["json"]
+
+
+def test_open_formats_the_label_for_a_legacy_html_report(tmp_path, monkeypatch, capsys):
+    legacy = tmp_path / "vulnscan-20261212T213100000000Z-aaaaaaaaaaaa.html"
+    legacy.write_text('<title>vulnscan assessment report</title><p>Scope 192.0.2.0/24 · Vantage Lab &amp; Office</p>',
+                      encoding="utf-8")
+    browser = Mock(return_value=True)
+    monkeypatch.setattr(local.webbrowser, "open", browser)
+    assert cli.main(["open", "--reports-dir", str(tmp_path)]) == 0
+    browser.assert_called_once_with(legacy.as_uri())
+    output = capsys.readouterr().out
+    assert " · Lab & Office" in output and legacy.name not in output
 
 
 def test_debug_turns_on_explicit_error_traceback(tmp_path, capsys):
