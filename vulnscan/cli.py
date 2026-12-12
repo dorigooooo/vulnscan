@@ -11,6 +11,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 
+from .devices import enrich_devices
 from .diff import DiffError, compare_reports
 from .inventory import HostEvidence, Inventory, ServiceEvidence, load_inventory
 from .kev import KevCatalog, KevError, load_kev
@@ -38,6 +39,7 @@ def main(argv: Sequence[str] | None = None) -> int:
   vulnscan assets.json --no-advisories
   vulnscan scan.xml --json-stdout
   vulnscan scan.xml --triage-file local-triage.json
+  vulnscan scan.xml --devices asset-export.csv
   vulnscan --diff old.json new.json""",
     )
     parser.add_argument("inventory", nargs="?", help="Local JSON or Nmap XML inventory file")
@@ -65,6 +67,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Assessment context (default: internal)",
     )
     parser.add_argument("--output", help="Report directory (default: reports)")
+    parser.add_argument("--devices", help="Merge a local Advanced IP Scanner CSV export")
     parser.add_argument("--triage-file", help="Local JSON triage decisions (default: ~/.vulnscan/triage.json, if present)")
     parser.add_argument(
         "--no-advisories", action="store_true", help="Run local configuration and TLS checks only"
@@ -77,7 +80,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.inventory is not None or any((
             args.scope, args.targets_file is not None, args.exclude, args.force,
             args.exposure is not None, args.output is not None, args.no_advisories, args.json_stdout,
-            args.triage_file is not None,
+            args.triage_file is not None, args.devices is not None,
         )):
             parser.error("--diff takes two report paths and cannot be combined with inventory assessment options")
         try:
@@ -92,7 +95,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--force requires --scope or --targets-file")
     exposure = args.exposure if args.exposure is not None else Exposure.INTERNAL
     try:
-        inventory = load_inventory(args.inventory)
+        inventory = enrich_devices(load_inventory(args.inventory), args.devices)
         inventory = _filter_inventory(inventory, args.scope, args.targets_file, args.exclude, args.force)
         decisions = load_triage(args.triage_file)
     except ValueError as exc:

@@ -10,6 +10,7 @@ Absent observations remain unknown, including ports omitted from Nmap XML.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from ipaddress import ip_address
@@ -33,6 +34,7 @@ _PORT_STATES = {
     "open", "closed", "filtered", "unfiltered", "open|filtered", "closed|filtered", "unknown"
 }
 _MAX_INPUT_BYTES = 64 * 1024 * 1024
+_MAC = re.compile(r"(?:[0-9a-f]{12}|[0-9a-f]{2}(?::[0-9a-f]{2}){5}|[0-9a-f]{2}(?:-[0-9a-f]{2}){5})", re.I)
 
 
 class InventoryError(ValueError):
@@ -64,6 +66,30 @@ class ServiceEvidence:
 
 
 @dataclass(frozen=True, slots=True)
+class DeviceEvidence:
+    """Offline identifiers and any device label supported by those observations."""
+
+    mac: str | None = None
+    vendor: str | None = None
+    locally_administered: bool = False
+    label: str | None = None
+    reasons: tuple[str, ...] = ()
+
+
+def recorded_device(mac: str | None, vendor: str | None) -> DeviceEvidence | None:
+    """Read a MAC and its supplied vendor, avoiding attribution for local MACs."""
+    vendor = vendor.strip() if vendor else ""
+    if mac is None or not _MAC.fullmatch(mac.strip()):
+        return DeviceEvidence(vendor=vendor) if vendor and not mac else None
+    digits = mac.strip().replace(":", "").replace("-", "").upper()
+    octets = [digits[index:index + 2] for index in range(0, 12, 2)]
+    if int(octets[0], 16) & 1 or not int(digits, 16):
+        return None
+    local = bool(int(octets[0], 16) & 2)
+    return DeviceEvidence(":".join(octets), vendor or None if not local else None, local)
+
+
+@dataclass(frozen=True, slots=True)
 class HostEvidence:
     """Observations associated with one primary IP address."""
 
@@ -71,6 +97,7 @@ class HostEvidence:
     status: HostStatus = "unknown"
     hostnames: tuple[str, ...] = ()
     services: tuple[ServiceEvidence, ...] = ()
+    device: DeviceEvidence | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +160,7 @@ def _nmap_records(content: str) -> Iterator[object]:
         raise InventoryError("expected an nmaprun root element")
     for host in root.findall("host"):
         status = host.find("status")
+        mac = host.find("address[@addrtype='mac']")
         address = next(
             (node.get("addr") for node in host.findall("address")
              if node.get("addrtype") in {"ipv4", "ipv6"}),
@@ -143,6 +171,7 @@ def _nmap_records(content: str) -> Iterator[object]:
             "status": status.get("state", "unknown") if status is not None else "unknown",
             "hostnames": [node.get("name") for node in host.findall("hostnames/hostname")],
             "services": [_nmap_service(port) for port in host.findall("ports/port")],
+            "device": recorded_device(mac.get("addr"), mac.get("vendor")) if mac is not None else None,
         }
 
 
@@ -193,7 +222,9 @@ def _import_records(source: Path, records: Iterable[object]) -> Inventory:
             continue
 
         services = _import_services(host.get("services", []), location, warnings)
-        hosts.append(HostEvidence(address, cast(HostStatus, status), hostnames, services))
+        device = host.get("device")
+        hosts.append(HostEvidence(address, cast(HostStatus, status), hostnames, services,
+                                  device if isinstance(device, DeviceEvidence) else None))
     return Inventory(source, tuple(hosts), tuple(warnings))
 
 

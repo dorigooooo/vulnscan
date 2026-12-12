@@ -121,6 +121,10 @@ Use `--triage-file` to load decisions from a local JSON file. The default is `~/
 
 Use `false_positive` for an incorrect match or `risk_accepted` for a documented exception. The decision expires at the start of its UTC expiry date. Suppressed findings remain in the exports and appear separately in HTML.
 
+## Device context
+
+Nmap XML can provide recorded MAC addresses and manufacturer labels. Use `--devices asset-export.csv` to merge a local Advanced IP Scanner export by IP before applying the report scope. Inferred device types require both a vendor and a supporting open service. Locally administered MACs are marked as possibly randomized and receive no vendor attribution.
+
 ## Tests
 
 Install the editable package and test runner with `python -m pip install -r requirements.txt`. Run `py -m pytest` on Windows or `python3 -m pytest` on Linux. Advisory tests mock network requests.

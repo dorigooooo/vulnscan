@@ -558,11 +558,13 @@ def _host_sections(hosts: list[dict], findings: list[dict], groups: dict[tuple[s
     for ip in observations.keys() | by_host.keys():
         items = [item for item in by_host[ip] if item["triage"] is None]
         records = observations[ip]
+        device = next((host.get("device") for host in records if host.get("device")), None)
         ungrouped = [item for item in items if _group_key(item) not in groups]
         sections.append({
             "ip": ip,
             "hostnames": tuple(dict.fromkeys(name for host in records for name in host["hostnames"])),
             "records": records,
+            "device": device,
             "confirmed": [item for item in ungrouped if not item["review_reason"]],
             "review": [item for item in ungrouped if item["review_reason"]],
             "suppressed": [item for item in by_host[ip] if item["triage"] is not None],
@@ -704,6 +706,9 @@ _HTML = _JINJA.from_string("""<!doctype html>
     {% for host in sections %}<article class="host" id="host-{{ loop.index }}">
       <h3>{{ host.ip }}</h3>
       {% if host.hostnames %}<p>Hostnames {{ host.hostnames | join(", ") }}</p>{% endif %}
+      {% if host.device %}<p>Device{% if host.device.label %} · {{ host.device.label }}{% endif %}{% if host.device.mac %} · {{ host.device.mac }}{% endif %}{% if host.device.vendor %} · {{ host.device.vendor }}{% endif %}</p>
+        {% if host.device.reasons %}<ul>{% for reason in host.device.reasons %}<li>{{ reason }}</li>{% endfor %}</ul>{% endif %}
+      {% endif %}
       {% if host.confirmed or not host.advisory_groups %}<h4>Confirmed findings</h4>
       {% for item in host.confirmed %}{{ finding(item) }}{% else %}<p>None recorded.</p>{% endfor %}{% endif %}
       {% if host.review or not host.advisory_groups %}<h4>Findings needing review</h4>
