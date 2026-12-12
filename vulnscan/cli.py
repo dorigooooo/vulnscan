@@ -14,15 +14,45 @@ from .inventory import HostEvidence, Inventory, InventoryError, ServiceEvidence,
 from .kev import KevCatalog, KevError, load_kev
 from .report import ReportFinding, identity_evidence, write_reports
 from .services import Exposure, configuration_findings
+from .targets import ScopeError, parse_scope
 from .tls_check import tls_findings
 from .vulndb import CveMatch, NvdClient, NvdError, match_product
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Assess an imported inventory and write JSON, CSV, and HTML reports."""
-    parser = argparse.ArgumentParser(prog="vulnscan", description=__doc__)
+    parser = argparse.ArgumentParser(
+        prog="vulnscan",
+        description="Assess authorized inventory from existing JSON or Nmap XML files. Scope options filter imported hosts.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Examples:
+  vulnscan --help
+  vulnscan scan.xml
+  vulnscan scan.xml --scope 192.0.2.0/24 --exclude 192.0.2.1
+  vulnscan scan.xml --targets-file scope.txt
+  vulnscan assets.json --scope 2001:db8::/64 --force
+  vulnscan scan.xml --exposure external --output assessment-reports
+  vulnscan assets.json --no-advisories
+  vulnscan --diff old.json new.json""",
+    )
     parser.add_argument("inventory", nargs="?", help="Local JSON or Nmap XML inventory file")
     parser.add_argument("--diff", nargs=2, metavar=("OLD_JSON", "NEW_JSON"), help="Compare two saved reports")
+    parser.add_argument(
+        "--scope", action="append", default=[], metavar="IP_OR_RANGE",
+        help="Include an IP, CIDR, or dash range. Repeat to include more than one.",
+    )
+    parser.add_argument(
+        "--targets-file", metavar="FILE",
+        help="Read additional included addresses and ranges from a UTF-8 text file, one per line.",
+    )
+    parser.add_argument(
+        "--exclude", action="append", default=[], metavar="IP_OR_RANGE",
+        help="Exclude an IP, CIDR, or dash range. Repeat to exclude more than one.",
+    )
+    parser.add_argument(
+        "--force", action="store_true",
+        help="Allow an explicit scope larger than 65,536 addresses before exclusions.",
+    )
     parser.add_argument(
         "--exposure",
         type=Exposure,
@@ -35,7 +65,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     if args.diff is not None:
-        if args.inventory is not None or args.exposure is not None or args.output is not None or args.no_advisories:
+        if args.inventory is not None or any((
+            args.scope, args.targets_file is not None, args.exclude, args.force,
+            args.exposure is not None, args.output is not None, args.no_advisories,
+        )):
             parser.error("--diff takes two report paths and cannot be combined with inventory assessment options")
         try:
             changes = compare_reports(*args.diff)
@@ -45,10 +78,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.inventory is None:
         parser.error("supply an inventory file or --diff OLD_JSON NEW_JSON")
+    if args.force and not (args.scope or args.targets_file is not None):
+        parser.error("--force requires --scope or --targets-file")
     exposure = args.exposure if args.exposure is not None else Exposure.INTERNAL
     try:
         inventory = load_inventory(args.inventory)
-    except InventoryError as exc:
+        inventory = _filter_inventory(inventory, args.scope, args.targets_file, args.exclude, args.force)
+    except (InventoryError, ScopeError) as exc:
         parser.error(str(exc))
 
     assessment_time = datetime.now(UTC)
@@ -87,6 +123,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         "reports": {"json": str(files.json), "csv": str(files.csv), "html": str(files.html)},
     }, indent=2))
     return 0
+
+
+def _filter_inventory(
+    inventory: Inventory,
+    includes: Sequence[str],
+    targets_file: str | None,
+    excludes: Sequence[str],
+    force: bool,
+) -> Inventory:
+    if includes or targets_file is not None:
+        scope = parse_scope(includes, targets_file=targets_file, exclude=excludes, force=force)
+        return inventory.in_scope(scope)
+    if excludes:
+        excluded = parse_scope(excludes, force=True)
+        return Inventory(
+            inventory.source,
+            tuple(host for host in inventory.hosts if not excluded.contains(host.ip)),
+            inventory.warnings,
+        )
+    return inventory
 
 
 def _identified_services(inventory: Inventory) -> Iterator[tuple[HostEvidence, ServiceEvidence]]:
