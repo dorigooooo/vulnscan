@@ -28,6 +28,13 @@ from .vulndb import NVD_ATTRIBUTION, CveMatch
 
 _SEVERITIES = ("Critical", "High", "Medium", "Low", "Info", "Unrated")
 _SEVERITY_STYLES = {"Critical": "bold red", "High": "red", "Medium": "yellow", "Low": "cyan", "Info": "dim"}
+_TERMINAL_RULE_LABELS = {
+    "advisory.os-identity-review": "OS identity",
+    "advisory.identity-review": "Identity review",
+}
+_IP_WIDTH = len("255.255.255.255")
+_PORT_WIDTH = len("tcp/65535")
+_PRODUCT_WIDTH = 12
 _CSV_COLUMNS = (
     "ip", "protocol", "port", "rule_id", "title", "severity", "status", "kev_status",
     "cvss_score", "cvss_source", "cpe_name", "description", "review_reason", "evidence", "remediation",
@@ -132,6 +139,8 @@ class _TerminalRow:
     rule: str
     severity: str
     status: str
+    compact_ports: str
+    compact_rule: str
 
 
 def print_summary(files: ReportFiles, findings: Iterable[ReportFinding], *, exposure: Exposure) -> None:
@@ -176,22 +185,27 @@ def _terminal_rows(items: list[dict]) -> list[_TerminalRow]:
                 continue
             shown.add(key)
         members = groups[key] if key is not None else [item]
-        rule = item["rule_id"]
+        rule_id = item["rule_id"]
+        rule = compact_rule = _TERMINAL_RULE_LABELS.get(rule_id, rule_id)
         product = _product_caption(item)
         if len(members) > 1:
-            if rule == "advisory.identity-review":
+            if rule_id == "advisory.identity-review":
                 product = item["product"]
             else:
                 count = len({member["rule_id"] for member in members})
                 confirmed = len({member["rule_id"] for member in members if not member["review_reason"]})
-                rule = f"{count} {'CVE' if count == 1 else 'CVEs'} ({confirmed} confirmed)"
+                compact_rule = f"{count} {'CVE' if count == 1 else 'CVEs'}"
+                rule = f"{compact_rule} ({confirmed} confirmed)"
+        ports, compact_ports = _terminal_ports(members)
         rows.append(_TerminalRow(
             ip=item["ip"],
-            ports=_terminal_ports(members),
+            ports=ports,
             product=product,
             rule=rule,
             severity=item["severity"],
-            status="Review" if any(member["review_reason"] for member in members) else "Confirmed",
+            status="Confirmed" if any(not member["review_reason"] for member in members) else "Review",
+            compact_ports=compact_ports,
+            compact_rule=compact_rule,
         ))
     return rows
 
@@ -203,49 +217,91 @@ def _terminal_group_key(item: dict) -> tuple[str, ...] | None:
     return _group_key(item)
 
 
-def _terminal_ports(members: list[dict]) -> str:
+def _terminal_ports(members: list[dict]) -> tuple[str, str]:
     ports_by_protocol = defaultdict(set)
     for item in members:
         if item["port"] is not None:
             ports_by_protocol[item["protocol"]].add(item["port"])
-    return " ".join(
+    if not ports_by_protocol:
+        return "Host", "Host"
+    protocol = min(ports_by_protocol)
+    first = f"{protocol}/{min(ports_by_protocol[protocol])}"
+    count = sum(len(ports) for ports in ports_by_protocol.values())
+    compact = f"{first} +{count - 1}" if count > 1 else first
+    if count > 2:
+        return compact, compact
+    full = " ".join(
         f"{protocol}/" + ",".join(str(port) for port in sorted(ports))
         for protocol, ports in sorted(ports_by_protocol.items())
-    ) or "Host"
+    )
+    return full, compact
 
 
 def _terminal_table(rows: list[_TerminalRow], console_width: int) -> Table:
-    rule_width = max(len("Rule / CVE"), *(len(row.rule) for row in rows))
+    wide_rules = [row.rule for row in rows]
+    compact_rules = [row.compact_rule for row in rows]
     status_width = max(len("Status"), *(len(row.status) for row in rows))
-    ip_width = min(max(len("IP"), *(len(row.ip) for row in rows)), max(15, console_width // 5))
-    port_width = min(max(len("Port"), *(len(row.ports) for row in rows)), max(12, console_width // 5))
-    # Reserve the identifier, severity, status, Product heading, and five column gaps.
-    endpoint_width = console_width - rule_width - status_width - len("Severity") - len("Product") - 5
-    ipv4_width = max((len(row.ip) for row in rows if ":" not in row.ip), default=0)
-    min_ip_width = min(ip_width, max(8, ipv4_width))
-    ip_width = min(ip_width, max(min_ip_width, endpoint_width - port_width))
-    port_width = min(port_width, max(len("Port"), endpoint_width - ip_width))
-    ip_width = min(ip_width, max(len("IP"), endpoint_width - port_width))
-    product_width = max(len("Product"), len("Product") + endpoint_width - ip_width - port_width)
+    severity_width = len("Severity")
+    risk_width = max(len("Risk / status"), *(len(row.severity) + 1 + len(row.status) for row in rows))
+    ip_width = _IP_WIDTH
+    port_width = max(_PORT_WIDTH, *(len(row.compact_ports) for row in rows))
+
+    # Prefer the detailed columns when they leave room for the product. Narrow
+    # layouts combine risk and status and can shorten grouped CVE captions.
+    for combined, rules in ((False, wide_rules), (False, compact_rules), (True, wide_rules), (True, compact_rules)):
+        rule_width = max(len("Rule / CVE"), *(len(rule) for rule in rules))
+        tail_width = risk_width + 4 if combined else severity_width + status_width + 5
+        product_width = console_width - ip_width - port_width - rule_width - tail_width
+        if product_width >= _PRODUCT_WIDTH:
+            break
+
+    spare = max(0, product_width - _PRODUCT_WIDTH)
+    extra_ip = min(spare, max(0, max(len(row.ip) for row in rows) - ip_width))
+    ip_width += extra_ip
+    extra_ports = min(spare - extra_ip, max(0, max(len(row.ports) for row in rows) - port_width))
+    port_width += extra_ports
+    product_width -= extra_ip + extra_ports
 
     table = Table(box=None, expand=True, collapse_padding=True, pad_edge=False)
-    table.add_column("IP", width=ip_width, overflow="fold")
-    table.add_column("Port", width=port_width, overflow="fold")
+    table.add_column("IP", width=ip_width, min_width=_IP_WIDTH, no_wrap=True)
+    table.add_column("Port", width=port_width, min_width=_PORT_WIDTH, no_wrap=True)
+    if product_width < len("Product"):
+        # Unusually long identifiers may need a detail line on narrow displays.
+        product_width = max(len("Product / finding"), console_width - ip_width - port_width - 2)
+        table.add_column("Product / finding", width=product_width, no_wrap=True)
+        for row, rule in zip(rows, rules):
+            ip, ports = _terminal_address_cells(row, ip_width, port_width)
+            risk = Text.assemble((row.severity, _SEVERITY_STYLES.get(row.severity, "")), " ", row.status)
+            detail = Text.assemble(_terminal_product(row.product, product_width), "\n", _terminal_text(rule), "\n", risk)
+            table.add_row(ip, ports, detail)
+        return table
+
     table.add_column("Product", width=product_width, no_wrap=True)
     table.add_column("Rule / CVE", width=rule_width, no_wrap=True)
-    table.add_column("Severity", width=len("Severity"), no_wrap=True)
-    table.add_column("Status", width=status_width, no_wrap=True)
-    for row in rows:
-        ports = row.ports if len(row.ports) <= port_width else row.ports.replace(",", ", ")
-        product = _terminal_text(row.product)
-        if cell_len(product.plain) > product_width:
-            product = Text(set_cell_size(product.plain, product_width - 3).rstrip() + "...")
-        table.add_row(
-            _terminal_text(row.ip), _terminal_text(ports), product,
-            _terminal_text(row.rule), Text(row.severity, style=_SEVERITY_STYLES.get(row.severity, "")),
-            Text(row.status),
-        )
+    if combined:
+        table.add_column("Risk / status", width=risk_width, no_wrap=True)
+    else:
+        table.add_column("Severity", width=severity_width, no_wrap=True)
+        table.add_column("Status", width=status_width, no_wrap=True)
+    for row, rule in zip(rows, rules):
+        ip, ports = _terminal_address_cells(row, ip_width, port_width)
+        severity = Text(row.severity, style=_SEVERITY_STYLES.get(row.severity, ""))
+        risk_cells = (Text.assemble(severity, " ", row.status),) if combined else (severity, Text(row.status))
+        table.add_row(ip, ports, _terminal_product(row.product, product_width), _terminal_text(rule), *risk_cells)
     return table
+
+
+def _terminal_address_cells(row: _TerminalRow, ip_width: int, port_width: int) -> tuple[Text, Text]:
+    ip = row.ip if len(row.ip) <= ip_width else f"{row.ip[:ip_width - 7]}...{row.ip[-4:]}"
+    ports = row.ports if len(row.ports) <= port_width else row.compact_ports
+    return _terminal_text(ip), _terminal_text(ports)
+
+
+def _terminal_product(value: str, width: int) -> Text:
+    product = _terminal_text(value)
+    if cell_len(product.plain) > width:
+        return Text(set_cell_size(product.plain, width - 3).rstrip() + "...")
+    return product
 
 
 def _terminal_text(value: str) -> Text:

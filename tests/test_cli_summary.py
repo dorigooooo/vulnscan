@@ -97,7 +97,7 @@ def test_terminal_fills_width_and_keeps_rule_ids_on_one_line(tmp_path, monkeypat
     cve_id = "CVE-2099-1234567890123456789"
     os_rule = "advisory.os-identity-review"
     findings = [
-        ReportFinding(ip_address("198.51.100.22"), 8443, "tcp", cve_id, cve_id, Severity.HIGH,
+        ReportFinding(ip_address("255.255.255.255"), 65535, "tcp", cve_id, cve_id, Severity.HIGH,
                       (), "Verify build", product=longest_product),
         ReportFinding(ip_address("2001:db8:1234:5678:9abc:def0:1234:5678"), None, None, os_rule,
                       "OS review", Severity.INFO, (), "Verify build", review_reason="OS CPE"),
@@ -105,8 +105,10 @@ def test_terminal_fills_width_and_keeps_rule_ids_on_one_line(tmp_path, monkeypat
     print_summary(files, findings, exposure=Exposure.INTERNAL)
     table = capsys.readouterr().out.split("Top findings\n", 1)[1].split("Reports\n", 1)[0]
     assert max(map(len, table.splitlines())) == Console().width
-    assert any(cve_id in line and "Confirmed" in line for line in table.splitlines())
-    assert any(os_rule in line and "Review" in line for line in table.splitlines())
+    assert any(all(value in line for value in (cve_id, "Confirmed", "255.255.255.255", "tcp/65535"))
+               for line in table.splitlines())
+    assert any("OS identity" in line and "Review" in line for line in table.splitlines())
+    assert os_rule not in table
     assert "Needs review" not in table
     assert longest_product not in table and "..." in table
 
@@ -145,11 +147,38 @@ def test_terminal_rolls_up_cves_and_identity_reviews_before_selecting_top_rows(t
     table = summary.split("Top findings\n", 1)[1].split("Reports\n", 1)[0]
     lines = table.splitlines()
     cve_line, = [line for line in lines if "6 CVEs (1 confirmed)" in line]
-    assert all(value in cve_line for value in ("dnsmasq 2.83", "High", "Review", "udp/53"))
+    assert all(value in cve_line for value in ("dnsmasq 2.83", "High", "Confirmed", "udp/53"))
     assert all(item.rule_id not in table for item in cve_group)
-    nginx_line, = [line for line in lines if "tcp/80,443,631" in line]
-    assert all(value in nginx_line for value in (str(asset), "nginx", identity_rule, "Review"))
+    nginx_line, = [line for line in lines if "tcp/80 +2" in line]
+    assert all(value in nginx_line for value in (str(asset), "nginx", "Identity review", "Review"))
     assert "dnsmasq 2.84" in table and "CVE-2099-1100" in table
-    assert any(str(other) in line and identity_rule in line for line in lines)
-    assert any("tcp/8080" in line and identity_rule in line for line in lines)
+    assert any(str(other) in line and "Identity review" in line for line in lines)
+    assert any("tcp/8080" in line and "Identity review" in line for line in lines)
     assert "Showing 10" not in summary
+
+
+def test_real_world_grouped_rows_stay_on_one_line_at_70_columns(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("COLUMNS", "70")
+    monkeypatch.setenv("NO_COLOR", "1")
+    files = ReportFiles(*(tmp_path / f"report.{extension}" for extension in ("json", "csv", "html")))
+    findings = [
+        ReportFinding(
+            ip_address("10.0.0.1"), 53, "tcp", f"CVE-2099-{number}", "Example advisory",
+            Severity.HIGH if number == 1000 else Severity.MEDIUM, (), "Verify build",
+            review_reason=None if number == 1003 else "Check applicability",
+            product="dnsmasq", version="2.83",
+        )
+        for number in range(1000, 1006)
+    ]
+    findings.extend(
+        ReportFinding(ip_address("10.0.0.244"), port, "tcp", "advisory.identity-review", "Identity review",
+                      None, (), "Verify product", review_reason="Missing version", product="nginx")
+        for port in (80, 443, 631)
+    )
+    print_summary(files, findings, exposure=Exposure.INTERNAL)
+    table = capsys.readouterr().out.split("Top findings\n", 1)[1].split("Reports\n", 1)[0]
+    header, dnsmasq, nginx = table.splitlines()
+    assert len(header) == Console().width
+    assert all(value in dnsmasq for value in ("10.0.0.1", "tcp/53", "dnsmasq 2.83", "6 CVEs", "High Confirmed"))
+    assert all(value in nginx for value in ("10.0.0.244", "tcp/80 +2", "nginx", "Identity review", "Unrated Review"))
+    assert "advisory.identity-review" not in table
