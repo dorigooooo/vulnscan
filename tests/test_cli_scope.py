@@ -93,6 +93,7 @@ def test_documented_xml_to_report_and_diff_workflow(tmp_path, capsys):
         </nmaprun>""", encoding="utf-8")
         assert cli.main([
             str(scan), "--scope", "192.0.2.0/24", "--exclude", "192.0.2.1", "--output", str(output), "--json-stdout",
+            "--vantage", "Synthetic lab VLAN",
         ]) == 0
         files = json.loads(capsys.readouterr().out)["reports"]
         assert "Vulnerability assessment" in Path(files["html"]).read_text(encoding="utf-8")

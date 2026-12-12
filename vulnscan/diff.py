@@ -85,7 +85,15 @@ def _compare_snapshots(old: _Snapshot, new: _Snapshot) -> dict[str, object]:
         if old.collection.get(key) != new.collection.get(key)
     ]
     notes.extend(f"{label} differs between the reports. Port and finding transitions are unverified." for label in context_changes)
-    comparable = same_exposure and not context_changes
+    unknown_vantage = bool(old.collection or new.collection) and not (
+        old.collection.get("vantage") and new.collection.get("vantage")
+    )
+    if unknown_vantage and "Collection vantage" not in context_changes:
+        notes.append(
+            'Collection vantage is missing. Transitions are unverified. '
+            'Record the same known collection point with --vantage "Lab VLAN" on both assessments.'
+        )
+    comparable = same_exposure and not context_changes and not unknown_vantage
     new_ports, closed_ports, port_coverage = _compare_ports(old, new, comparable)
     new_findings, fixed_findings, finding_coverage, changed_findings = _compare_findings(old, new, comparable)
     return {

@@ -40,3 +40,22 @@ def test_collection_context_changes_move_port_transitions_to_coverage(tmp_path):
     assert any("vantage" in note for note in notes)
     assert any("scope" in note for note in notes)
     assert any("Nmap options" in note for note in notes)
+
+
+def test_unknown_vantage_does_not_verify_a_recorded_port_transition(tmp_path):
+    from ipaddress import ip_address
+    from pathlib import Path
+
+    from vulnscan.inventory import HostEvidence, Inventory, ServiceEvidence
+
+    identity = ip_address("192.0.2.10")
+    scope = CollectionContext("192.0.2.10", None)
+    files = [
+        write_reports(Inventory(Path("synthetic.xml"), (HostEvidence(identity, services=(ServiceEvidence(23, state),)),)),
+                      [], output_dir=tmp_path, collection=scope)
+        for state in ("open", "closed")
+    ]
+    changes = compare_reports(files[0].json, files[1].json)
+    assert changes["closed_ports"] == []
+    assert changes["coverage_changes"]["ports"]
+    assert any("vantage is missing" in note for note in changes["coverage_changes"]["notes"])
