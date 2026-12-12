@@ -53,7 +53,7 @@ class ProductMatch:
 
 @dataclass(frozen=True, slots=True)
 class CveMatch:
-    """An NVD advisory association, with CVSS v3.1 data when available."""
+    """An advisory association with the original CVSS score and report severity."""
 
     cve_id: str
     cpe_name: str
@@ -62,6 +62,7 @@ class CveMatch:
     severity: Severity | None
     cvss_source: str | None
     review_reason: str | None
+    kev_status: str | None = None
 
     @property
     def needs_review(self) -> bool:
