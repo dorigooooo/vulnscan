@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <title>vulnscan assessment report</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, sans-serif; color: #172d3e; background: #f1f5f8; }
+    body { max-width: 75rem; margin: auto; padding: clamp(1rem, 4vw, 3rem); }
+    header { border-bottom: .25rem solid #236d78; padding-bottom: 1.25rem; }
+    main > section, .host { margin-block: 1.5rem; }
+    .panel, .host { background: #fff; border: 1px solid #d7e1e7; border-radius: .75rem; padding: clamp(1rem, 3vw, 1.75rem); }
+    h1, h2, h3, h4 { line-height: 1.2; }
+    h2 { margin-top: 0; }
+    .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: .8rem; }
+    .metrics div { background: #eaf3f6; padding: .8rem; border-radius: .5rem; }
+    dd { margin: 0; }
+    .metrics dd { font-size: 1.5rem; font-weight: 700; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; vertical-align: top; padding: .55rem; border-bottom: 1px solid #d7e1e7; }
+    thead { background: #eef3f5; }
+    .critical { color: #942042; } .high { color: #922f20; } .medium { color: #805400; }
+    .review { border-left: .25rem solid #ae7a19; }
+    .finding { border-bottom: 1px solid #d7e1e7; padding: .5rem 1rem; margin-bottom: .5rem; }
+    .tag { color: #942042; font-weight: 700; }
+    code, pre, p, li, td { overflow-wrap: anywhere; }
+    pre { white-space: pre-wrap; background: #eef3f5; padding: .75rem; }
+    a { color: #075f70; }
+    summary { cursor: pointer; margin-block: .5rem; }
+    @media print { :root, .panel, .host { background: #fff; } body { max-width: none; padding: 0; } }
+  </style>
+</head>
+<body>
+<header>
+  <h1>Vulnerability assessment</h1>
+  <p>2026-12-12T20:00:00+00:00 · Internal exposure</p>
+  <p>Inventory <code>synthetic_inventory.json</code></p>
+</header>
+<main>
+  <section class="panel" aria-labelledby="executive-summary">
+    <h2 id="executive-summary">Executive summary</h2>
+    <dl class="metrics">
+      <div><dt>Hosts</dt><dd>2</dd></div>
+      <div><dt>Confirmed matches</dt><dd>6</dd></div>
+      <div><dt>Needs review</dt><dd>1</dd></div>
+      <div><dt>KEV findings</dt><dd>1</dd></div>
+    </dl>
+    <p>Confirmed matches are supported by imported evidence. For CVEs, verify the installed build and configuration against the vendor advisory.</p>
+<p>KEV catalog synthetic-demo · downloaded 2026-12-12T20:00:00+00:00</p><details><summary>Assessment warnings (1)</summary>
+      <ul><li>Demonstration only. All host observations, CVE IDs, and KEV designations are synthetic.</li></ul>
+    </details>    <h3>Findings by severity</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th scope="col">Severity</th><th scope="col">Confirmed matches</th><th scope="col">Needs review</th></tr></thead>
+      <tbody>        <tr><th scope="row">Critical</th><td>1</td><td>0</td></tr>
+        <tr><th scope="row">High</th><td>1</td><td>0</td></tr>
+        <tr><th scope="row">Medium</th><td>2</td><td>1</td></tr>
+        <tr><th scope="row">Low</th><td>1</td><td>0</td></tr>
+        <tr><th scope="row">Info</th><td>1</td><td>0</td></tr>
+        <tr><th scope="row">Unrated</th><td>0</td><td>0</td></tr>
+</tbody>
+    </table></div>
+    <h3>Top 10 risks</h3>
+<div class="table-wrap"><table>
+      <thead><tr><th scope="col">Finding</th><th scope="col">Endpoint</th><th scope="col">Severity</th><th scope="col">Status</th></tr></thead>
+      <tbody>        <tr><td>CVE-2099-1000</td><td>192.0.2.10 · tcp/443</td>
+          <td class="critical">Critical</td>
+          <td>Confirmed match · <strong class="tag">ACTIVELY EXPLOITED</strong></td></tr>
+        <tr><td>Administration interface served over HTTP</td><td>192.0.2.10 · tcp/8080</td>
+          <td class="high">High</td>
+          <td>Confirmed match</td></tr>
+        <tr><td>TLS 1.1 supported</td><td>192.0.2.10 · tcp/443</td>
+          <td class="medium">Medium</td>
+          <td>Confirmed match</td></tr>
+        <tr><td>Redis listener observed</td><td>198.51.100.22 · tcp/6379</td>
+          <td class="medium">Medium</td>
+          <td>Confirmed match</td></tr>
+        <tr><td>CVE-2099-1001</td><td>192.0.2.10 · tcp/8080</td>
+          <td class="medium">Medium</td>
+          <td>Needs review</td></tr>
+        <tr><td>PostgreSQL listener observed</td><td>198.51.100.22 · tcp/5432</td>
+          <td class="low">Low</td>
+          <td>Confirmed match</td></tr>
+        <tr><td>HTTP response missing X-Content-Type-Options</td><td>192.0.2.10 · tcp/8080</td>
+          <td class="info">Info</td>
+          <td>Confirmed match</td></tr>
+</tbody>
+    </table></div>    <h3>Hosts ranked by risk</h3>
+<div class="table-wrap"><table>
+      <thead><tr><th scope="col">Host</th><th scope="col">Critical</th><th scope="col">High</th><th scope="col">Medium</th><th scope="col">Low</th><th scope="col">Info</th><th scope="col">Unrated</th><th scope="col">Needs review</th></tr></thead>
+      <tbody>        <tr><th scope="row"><a href="#host-1">192.0.2.10</a></th>
+<td>1</td><td>1</td><td>2</td><td>0</td><td>1</td><td>0</td>          <td>1</td></tr>
+        <tr><th scope="row"><a href="#host-2">198.51.100.22</a></th>
+<td>0</td><td>0</td><td>1</td><td>1</td><td>0</td><td>0</td>          <td>0</td></tr>
+</tbody>
+    </table></div>  </section>
+  <section aria-labelledby="host-details">
+    <h2 id="host-details">Host details</h2>
+<article class="host" id="host-1">
+      <h3>192.0.2.10</h3>
+<p>Hostnames web01.example</p>      <h4>Confirmed findings</h4>
+  <div class="finding">
+    <h4>CVE-2099-1000</h4>
+    <p><strong class="critical">Critical</strong> · tcp/443
+ · <strong class="tag">ACTIVELY EXPLOITED</strong> · CVSS v3.1 7.5 (synthetic fixture)</p>
+<p>Synthetic advisory for an access-control weakness in Example Web Gateway.</p>    <p><strong>Evidence</strong></p>
+    <ul><li>Assessment exposure: internal</li><li>Reported product: Example Web Gateway</li><li>Reported version: 3.2.1</li><li>Imported CPE: cpe:2.3:a:example:web_gateway:3.2.1:*:*:*:*:*:*:*</li><li>NVD lookup CPE: cpe:2.3:a:example:web_gateway:3.2.1:*:*:*:*:*:*:*</li></ul>
+    <p><strong>Remediation</strong> Check the installed build and configuration against the vendor advisory. Apply the supported update or mitigation if it is affected.</p>
+  </div>
+  <div class="finding">
+    <h4>Administration interface served over HTTP <code>http.admin-over-http</code></h4>
+    <p><strong class="high">High</strong> · tcp/8080
+</p>
+    <p><strong>Evidence</strong></p>
+    <ul><li>Imported evidence records an administration interface served over HTTP.</li><li>Assessment exposure: internal</li></ul>
+    <p><strong>Remediation</strong> Serve the administration interface over HTTPS and restrict access to approved management networks.</p>
+  </div>
+  <div class="finding">
+    <h4>TLS 1.1 supported <code>tls.protocol.tls11</code></h4>
+    <p><strong class="medium">Medium</strong> · tcp/443
+</p>
+    <p><strong>Evidence</strong></p>
+    <ul><li>Recorded supported protocol: TLS 1.1</li><li>Assessment exposure: internal</li></ul>
+    <p><strong>Remediation</strong> Disable the deprecated protocol version and require TLS 1.2 or later.</p>
+  </div>
+  <div class="finding">
+    <h4>HTTP response missing X-Content-Type-Options <code>http.missing-nosniff</code></h4>
+    <p><strong class="info">Info</strong> · tcp/8080
+</p>
+    <p><strong>Evidence</strong></p>
+    <ul><li>The recorded response headers did not include X-Content-Type-Options.</li><li>Assessment exposure: internal</li></ul>
+    <p><strong>Remediation</strong> Set X-Content-Type-Options to nosniff and serve accurate Content-Type values.</p>
+  </div>
+      <h4>Findings needing review</h4>
+  <div class="finding review">
+    <h4>CVE-2099-1001</h4>
+    <p><strong class="medium">Medium</strong> · tcp/8080
+ · CVSS v3.1 5.9 (synthetic fixture)</p>
+<p>Synthetic advisory for an optional component in Example Admin Console.</p><p><strong>Review reason</strong> The product identity was inferred. Applicability depends on whether the optional export component is enabled.</p>    <p><strong>Evidence</strong></p>
+    <ul><li>Assessment exposure: internal</li><li>Reported product: Example Admin Console</li><li>Reported version: 2.4.7</li><li>NVD lookup CPE: cpe:2.3:a:example:admin_console:2.4.7:*:*:*:*:*:*:*</li></ul>
+    <p><strong>Remediation</strong> Check the installed build and configuration against the vendor advisory. Apply the supported update or mitigation if it is affected.</p>
+  </div>
+        <details><summary>Imported service evidence · host status up</summary>
+          <p><strong>tcp/443</strong> · open · https · Example Web Gateway 3.2.1</p>
+<pre>Example Web Gateway/3.2.1</pre><ul><li><code>cpe:2.3:a:example:web_gateway:3.2.1:*:*:*:*:*:*:*</code></li></ul><p>HTTP evidence</p><pre>{
+  &#34;scheme&#34;: &#34;https&#34;,
+  &#34;url&#34;: &#34;https://web01.example/&#34;,
+  &#34;method&#34;: &#34;GET&#34;,
+  &#34;headers_complete&#34;: true,
+  &#34;headers&#34;: {
+    &#34;Content-Type&#34;: &#34;text/html; charset=utf-8&#34;,
+    &#34;Strict-Transport-Security&#34;: &#34;max-age=31536000&#34;,
+    &#34;Content-Security-Policy&#34;: &#34;default-src &#39;self&#39;; frame-ancestors &#39;none&#39;&#34;,
+    &#34;X-Content-Type-Options&#34;: &#34;nosniff&#34;
+  }
+}</pre><p>TLS evidence</p><pre>{
+  &#34;server_name&#34;: &#34;web01.example&#34;,
+  &#34;protocols&#34;: [
+    &#34;TLSv1.1&#34;,
+    &#34;TLSv1.2&#34;,
+    &#34;TLSv1.3&#34;
+  ],
+  &#34;expires_at&#34;: &#34;2027-06-30T23:59:59Z&#34;,
+  &#34;self_signed&#34;: false,
+  &#34;subject&#34;: &#34;CN=web01.example&#34;,
+  &#34;issuer&#34;: &#34;CN=Example Internal CA&#34;
+}</pre>          <p><strong>tcp/8080</strong> · open · http · Example Admin Console 2.4.7</p>
+<p>HTTP evidence</p><pre>{
+  &#34;scheme&#34;: &#34;http&#34;,
+  &#34;url&#34;: &#34;http://web01.example:8080/admin&#34;,
+  &#34;method&#34;: &#34;GET&#34;,
+  &#34;admin_panel&#34;: true,
+  &#34;headers_complete&#34;: true,
+  &#34;headers&#34;: {
+    &#34;Content-Type&#34;: &#34;application/json&#34;
+  }
+}</pre>        </details>
+    </article><article class="host" id="host-2">
+      <h3>198.51.100.22</h3>
+<p>Hostnames db01.example</p>      <h4>Confirmed findings</h4>
+  <div class="finding">
+    <h4>Redis listener observed <code>service.listener.redis</code></h4>
+    <p><strong class="medium">Medium</strong> · tcp/6379
+</p>
+    <p><strong>Evidence</strong></p>
+    <ul><li>Port state: open</li><li>Service identity: redis</li><li>Assessment exposure: internal</li></ul>
+    <p><strong>Remediation</strong> Restrict the listener to approved application or management networks and verify authentication and transport encryption.</p>
+  </div>
+  <div class="finding">
+    <h4>PostgreSQL listener observed <code>service.listener.postgresql</code></h4>
+    <p><strong class="low">Low</strong> · tcp/5432
+</p>
+    <p><strong>Evidence</strong></p>
+    <ul><li>Port state: open</li><li>Service identity: postgresql</li><li>Assessment exposure: internal</li></ul>
+    <p><strong>Remediation</strong> Restrict the listener to approved application or management networks and verify authentication and transport encryption.</p>
+  </div>
+      <h4>Findings needing review</h4>
+<p>None recorded.</p>        <details><summary>Imported service evidence · host status up</summary>
+          <p><strong>tcp/5432</strong> · open · postgresql · PostgreSQL</p>
+          <p><strong>tcp/6379</strong> · open · redis · Redis</p>
+        </details>
+    </article>  </section>
+</main>
+<footer><p>This product uses data from the NVD API but is not endorsed or certified by the NVD.</p></footer></body>
+</html>

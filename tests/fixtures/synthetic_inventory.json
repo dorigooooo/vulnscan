@@ -1,0 +1,87 @@
+{
+  "hosts": [
+    {
+      "ip": "192.0.2.10",
+      "status": "up",
+      "hostnames": ["web01.example"],
+      "services": [
+        {
+          "port": 443,
+          "state": "open",
+          "name": "https",
+          "product": "Example Web Gateway",
+          "version": "3.2.1",
+          "tunnel": "ssl",
+          "identification_method": "probed",
+          "confidence": 10,
+          "cpes": ["cpe:2.3:a:example:web_gateway:3.2.1:*:*:*:*:*:*:*"],
+          "banner": "Example Web Gateway/3.2.1",
+          "tls": {
+            "server_name": "web01.example",
+            "protocols": ["TLSv1.1", "TLSv1.2", "TLSv1.3"],
+            "expires_at": "2027-06-30T23:59:59Z",
+            "self_signed": false,
+            "subject": "CN=web01.example",
+            "issuer": "CN=Example Internal CA"
+          },
+          "http": {
+            "scheme": "https",
+            "url": "https://web01.example/",
+            "method": "GET",
+            "headers_complete": true,
+            "headers": {
+              "Content-Type": "text/html; charset=utf-8",
+              "Strict-Transport-Security": "max-age=31536000",
+              "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'",
+              "X-Content-Type-Options": "nosniff"
+            }
+          }
+        },
+        {
+          "port": 8080,
+          "state": "open",
+          "name": "http",
+          "product": "Example Admin Console",
+          "version": "2.4.7",
+          "http": {
+            "scheme": "http",
+            "url": "http://web01.example:8080/admin",
+            "method": "GET",
+            "admin_panel": true,
+            "headers_complete": true,
+            "headers": {"Content-Type": "application/json"}
+          }
+        }
+      ]
+    },
+    {
+      "ip": "198.51.100.22",
+      "status": "up",
+      "hostnames": ["db01.example"],
+      "services": [
+        {"port": 5432, "state": "open", "name": "postgresql", "product": "PostgreSQL"},
+        {"port": 6379, "state": "open", "name": "redis", "product": "Redis"}
+      ]
+    }
+  ],
+  "demo_advisories": [
+    {
+      "ip": "192.0.2.10",
+      "port": 443,
+      "cve_id": "CVE-2099-1000",
+      "cpe_name": "cpe:2.3:a:example:web_gateway:3.2.1:*:*:*:*:*:*:*",
+      "description": "Synthetic advisory for an access-control weakness in Example Web Gateway.",
+      "cvss_score": 7.5,
+      "kev": true
+    },
+    {
+      "ip": "192.0.2.10",
+      "port": 8080,
+      "cve_id": "CVE-2099-1001",
+      "cpe_name": "cpe:2.3:a:example:admin_console:2.4.7:*:*:*:*:*:*:*",
+      "description": "Synthetic advisory for an optional component in Example Admin Console.",
+      "cvss_score": 5.9,
+      "review_reason": "The product identity was inferred. Applicability depends on whether the optional export component is enabled."
+    }
+  ]
+}

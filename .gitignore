@@ -13,3 +13,7 @@ __pycache__/
 *.html
 reports/
 scans/
+
+# Documentation and synthetic test fixtures are safe to track.
+!docs/**
+!tests/fixtures/**
