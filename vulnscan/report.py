@@ -11,6 +11,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from itertools import chain
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
@@ -25,6 +26,7 @@ from rich.text import Text
 
 from .collection import CollectionContext
 from .coverage import COVERAGE_STATES, AdvisoryCoverage, endpoint_coverage
+from .fortigate_policy import Reachability
 from .inventory import HostEvidence, Inventory, ServiceEvidence, Transport
 from .kev import KevCatalog
 from .metrics import HEALTH_TABLE, RunMetrics
@@ -47,6 +49,8 @@ _CSV_COLUMNS = (
     "ip", "protocol", "port", "rule_id", "title", "severity", "status", "kev_status",
     "cvss_score", "cvss_source", "cpe_name", "description", "review_reason", "evidence", "remediation",
     "product", "version", "finding_key", "triage_status", "triage_reason", "triage_owner", "triage_expires",
+    "original_severity", "firewall_exposure", "firewall_priority", "firewall_policy_ids", "firewall_vip_names",
+    "firewall_reasons",
 )
 
 
@@ -71,6 +75,9 @@ class ReportFinding:
     product: str | None = None
     version: str | None = None
     triage: TriageDecision | None = None
+    original_severity: str | None = None
+    firewall: Reachability | None = None
+    firewall_priority: str | None = None
 
     @property
     def finding_key(self) -> str:
@@ -125,13 +132,17 @@ class ReportFinding:
 
     def as_dict(self) -> dict:
         """Return the JSON and HTML representation of the finding."""
-        return {
+        item = {
             **asdict(self),
             "ip": str(self.ip),
             "severity": self.severity or "Unrated",
             "status": "Needs review" if self.review_reason else "Confirmed match",
             "finding_key": self.finding_key,
         }
+        if self.firewall is None:
+            for field in ("firewall", "original_severity", "firewall_priority"):
+                item.pop(field)
+        return item
 
 
 def identity_evidence(service: ServiceEvidence, exposure: Exposure) -> tuple[str, ...]:
@@ -171,7 +182,8 @@ class _TerminalRow:
 
 
 def print_summary(
-    files: ReportFiles, findings: Iterable[ReportFinding], *, exposure: Exposure, width: int | None = None
+    files: ReportFiles, findings: Iterable[ReportFinding], *, exposure: Exposure, width: int | None = None,
+    firewall: dict | None = None,
 ) -> None:
     """Display a compact assessment summary with Rich."""
     console = Console(
@@ -208,6 +220,24 @@ def print_summary(
             console.print(f"Showing 10 of {len(rows)} rows. See the reports for the full list.")
     else:
         console.print("No findings were generated.")
+    if firewall is not None:
+        console.print(Text("Firewall exposure", style="bold"))
+        for status, count in firewall["counts"].items():
+            console.print(_terminal_text(f"  {status} · {count} recorded endpoints"))
+        for item in [entry for entry in items if (entry.get("firewall") or {}).get("status") == "Internet-exposed"][:5]:
+            policies = ", ".join(item["firewall"]["policy_ids"])
+            vips = ", ".join(item["firewall"]["vip_names"])
+            console.print(_terminal_text(
+                f"  {_endpoint_label(item)} · {item['rule_id']} · {item['original_severity']} → {item['severity']}"
+                + (f" · Policies {policies}" if policies else "") + (f" · VIPs {vips}" if vips else "")
+            ))
+        for issue in firewall["findings"][:10]:
+            evidence = issue["evidence"][0]
+            console.print(_terminal_text(f"  {issue['severity']} · {issue['title']} · {evidence}"))
+        if len(firewall["findings"]) > 10:
+            console.print("  See the reports for all firewall findings.")
+        for warning in firewall["warnings"]:
+            console.print(_terminal_text(f"  Review · {warning}"))
     console.print(Text("Reports", style="bold"))
     console.print(_terminal_text(f"  {files.html.parent} · {files.label}"), soft_wrap=True)
     console.print(Text.assemble(("  HTML  ", "bold"), _terminal_text(str(files.html))), soft_wrap=True)
@@ -401,6 +431,7 @@ def write_reports(
     advisory_coverage: Iterable[AdvisoryCoverage] = (),
     collection: CollectionContext | None = None,
     metrics: RunMetrics | None = None,
+    firewall: dict | None = None,
 ) -> ReportFiles:
     """Write all three formats with the same UTC timestamp and return their paths."""
     started = perf_counter()
@@ -425,6 +456,8 @@ def write_reports(
         "advisory_coverage": [asdict(item) for item in coverage],
         "collection": asdict(collection) if collection is not None else None,
     }
+    if firewall is not None:
+        report["firewall_exposure"] = firewall
     active = [item for item in items if item["triage"] is None]
     sections, top_risks = report_views(hosts, items)
     summary = _counts(active)
@@ -449,7 +482,7 @@ def write_reports(
         json_path = staging_dir / paths.json.name
         csv_path = staging_dir / paths.csv.name
         html_path = staging_dir / paths.html.name
-        _write_csv(csv_path, items)
+        _write_csv(csv_path, items, firewall)
         with (
             json_path.open("w", encoding="utf-8") as json_stream,
             html_path.open("w", encoding="utf-8", errors="backslashreplace") as html_stream,
@@ -539,6 +572,7 @@ def _catalog_metadata(catalog: KevCatalog | None) -> dict | None:
 def _risk_order(item: dict) -> tuple:
     return (
         _SEVERITIES.index(item["severity"]), not bool(item["kev_status"]),
+        {"Elevated": 0, "Review": 1, "Lower": 2}.get(item.get("firewall_priority") or "", 1),
         bool(item["review_reason"]), item["ip"], item["protocol"] or "", item["port"] or 0, item["rule_id"],
     )
 
@@ -671,13 +705,24 @@ def _host_order(section: dict) -> tuple:
     return (*rank, section["ip"])
 
 
-def _write_csv(path: Path, findings: Iterable[dict]) -> None:
+def _write_csv(path: Path, findings: Iterable[dict], firewall: dict | None = None) -> None:
     with path.open("w", encoding="utf-8-sig", errors="backslashreplace", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=_CSV_COLUMNS, quoting=csv.QUOTE_ALL)
         writer.writeheader()
-        for item in findings:
+        firewall_rows = ({**issue, "triage": None, "status": "Configuration observation"}
+                         for issue in (firewall["findings"] if firewall else ()))
+        for item in chain(findings, firewall_rows):
             row = {key: item.get(key) for key in _CSV_COLUMNS}
             row["evidence"] = "\n".join(item["evidence"])
+            if reach := item.get("firewall"):
+                row["firewall_exposure"] = reach["status"]
+                row["firewall_policy_ids"] = ", ".join(reach["policy_ids"])
+                row["firewall_vip_names"] = ", ".join(reach["vip_names"])
+                row["firewall_reasons"] = "\n".join(reach["reasons"])
+            elif issue_policy := item.get("policy_id"):
+                row["firewall_policy_ids"] = issue_policy
+            if issue_vip := item.get("vip_name"):
+                row["firewall_vip_names"] = issue_vip
             if item["triage"]:
                 for field, value in item["triage"].items():
                     row[f"triage_{field}"] = value
@@ -695,6 +740,48 @@ def _csv_cell(value: object) -> object:
 _JINJA = Environment(autoescape=True, undefined=StrictUndefined, trim_blocks=True, lstrip_blocks=True)
 _JINJA.filters["pretty_json"] = lambda value: json.dumps(value, indent=2, allow_nan=False)
 _THEME = (Path(__file__).parent / "assets" / "theme.css").read_text(encoding="utf-8")
+
+FIREWALL_SECTION = """
+{% if firewall %}
+<section class="panel" aria-labelledby="firewall-exposure">
+  <h2 id="firewall-exposure">Firewall exposure</h2>
+  <p>Reachability reflects the imported FortiGate policy snapshot. Listener states come from the inventory.</p>
+  {% if firewall.wan_interfaces %}<p>WAN interfaces {{ firewall.wan_interfaces | join(', ') }}</p>{% endif %}
+  <dl class="metrics">{% for status, count in firewall.counts.items() %}<div><dt>{{ status }}</dt><dd>{{ count }}</dd></div>{% endfor %}</dl>
+  {% if firewall.warnings %}<ul>{% for warning in firewall.warnings %}<li>{{ warning }}</li>{% endfor %}</ul>{% endif %}
+  <h3>Firewall configuration findings</h3>
+  {% for issue in firewall.findings %}
+    <article><h4>{{ issue.title }}</h4><p><strong class="{{ issue.severity | lower }}">{{ issue.severity }}</strong>
+      · <code>{{ issue.rule_id }}</code>{% if issue.ip %} · {{ issue.ip }}{% endif %}</p>
+      <ul>{% for line in issue.evidence %}<li>{{ line }}</li>{% endfor %}</ul>
+      <p><strong>Remediation</strong> {{ issue.remediation }}</p></article>
+  {% else %}<p>No firewall configuration rules matched.</p>{% endfor %}
+  {% if firewall.endpoints %}<details><summary>Recorded endpoint paths</summary>
+    <div class="table-wrap"><table><thead><tr><th scope="col">Endpoint</th><th scope="col">Recorded state</th><th scope="col">Exposure</th>
+      <th scope="col">Policy and VIP evidence</th></tr></thead><tbody>
+    {% for endpoint in firewall.endpoints %}<tr><td>{{ endpoint.ip }} · {{ endpoint.protocol }}/{{ endpoint.port }}</td>
+      <td>{{ endpoint.observed_states | join(', ') }}</td>
+      <td>{{ endpoint.status }}</td><td>
+      {% if endpoint.policy_ids %}<div>Policies {{ endpoint.policy_ids | join(', ') }}</div>{% endif %}
+      {% if endpoint.vip_names %}<div>VIPs {{ endpoint.vip_names | join(', ') }}</div>{% endif %}
+      {% for reason in endpoint.reasons %}<div>{{ reason }}</div>{% endfor %}
+    </td></tr>{% endfor %}</tbody></table></div>
+    {% if firewall.get('more_endpoints') %}<p>Showing the first {{ firewall.endpoints | length }} paths. See the JSON or HTML export for all endpoints.</p>{% endif %}
+  </details>{% endif %}
+</section>
+{% endif %}
+"""
+
+FIREWALL_FINDING = """
+{% if item.get('firewall') %}
+  <p><strong>{{ item.firewall.status }}</strong> · Original severity {{ item.original_severity }}
+    · {{ item.firewall_priority }} priority
+  {% if item.firewall.policy_ids %} · Policies {{ item.firewall.policy_ids | join(', ') }}{% endif %}
+  {% if item.firewall.vip_names %} · VIPs {{ item.firewall.vip_names | join(', ') }}{% endif %}</p>
+  {% for reason in item.firewall.reasons %}<p>{{ reason }}</p>{% endfor %}
+{% endif %}
+"""
+
 _HTML = _JINJA.from_string("""<!doctype html>
 <html lang="en">
 <head>
@@ -711,6 +798,7 @@ _HTML = _JINJA.from_string("""<!doctype html>
     <p><strong class="{{ item.severity | lower }}">{{ item.severity }}</strong> · {% if item.port is none %}Host-wide{% else %}{{ item.protocol }}/{{ item.port }}{% endif %}
       {% if item.kev_status %} · <strong class="tag">{{ item.kev_status }}</strong>{% endif %}
       {% if item.cvss_score is not none %} · CVSS v3.1 {{ item.cvss_score }}{% if item.cvss_source %} ({{ item.cvss_source }}){% endif %}{% endif %}</p>
+""" + FIREWALL_FINDING + """
     {% if item.description %}<p>{{ item.description }}</p>{% endif %}
     {% if item.triage %}<p><strong>{{ item.triage.status | replace('_', ' ') | capitalize }}</strong> · {{ item.triage.owner }} · expires {{ item.triage.expires }}</p>
     <p>{{ item.triage.reason }}</p>{% endif %}
@@ -774,6 +862,8 @@ _HTML = _JINJA.from_string("""<!doctype html>
       {% endfor %}</tbody>
     </table></div>{% else %}<p>No hosts were imported.</p>{% endif %}
   </section>
+  {% set firewall = report.get('firewall_exposure') %}
+""" + FIREWALL_SECTION + """
   <section aria-labelledby="host-details">
     <h2 id="host-details">Host details</h2>
     {% for host in sections %}<article class="host" id="host-{{ loop.index }}">

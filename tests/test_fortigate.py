@@ -1,3 +1,5 @@
+import csv
+import json
 from ipaddress import ip_address
 from pathlib import Path
 
@@ -5,6 +7,10 @@ import pytest
 
 from vulnscan.fortigate import FortiGateError, load_fortigate
 from vulnscan.fortigate_policy import ExposureStatus, FortiGatePolicy
+from vulnscan.fortigate_risk import apply_firewall
+from vulnscan.inventory import HostEvidence, Inventory, ServiceEvidence
+from vulnscan.report import ReportFinding, print_summary, write_reports
+from vulnscan.services import Exposure, Severity
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -105,3 +111,41 @@ def test_earlier_deny_and_unsupported_path_do_not_produce_false_certainty(tmp_pa
         stream.write("config firewall central-dnat-map\nend\n")
     result = FortiGatePolicy(load_fortigate(source)).evaluate(ip, "tcp", 23)
     assert result.status == ExposureStatus.POSSIBLE and any("Central" in reason for reason in result.reasons)
+
+
+def test_firewall_risk_changes_priority_and_exports_minimum_evidence(tmp_path, capsys):
+    ip = ip_address("192.0.2.20")
+    inventory = Inventory(Path("synthetic.json"), (HostEvidence(ip, services=(
+        ServiceEvidence(8080, "open"), ServiceEvidence(8443, "open"), ServiceEvidence(22, "open"),
+    )),))
+    config = FortiGatePolicy(load_fortigate(FIXTURES / "fortigate-office.conf"))
+    findings, firewall = apply_firewall(config, inventory, [
+        ReportFinding(ip, port, "tcp", "example.finding", "Example finding", Severity.HIGH, (), "Review",
+                      review_reason="Verify build") for port in (8080, 8443, 22)
+    ])
+    assert [item.severity for item in findings] == [Severity.CRITICAL, Severity.HIGH, Severity.HIGH]
+    assert [item.firewall_priority for item in findings] == ["Elevated", "Review", "Lower"]
+    assert findings[0].original_severity == "High" and findings[0].review_reason == "Verify build"
+    assert {item["rule_id"] for item in firewall["findings"]} == {
+        "firewall.wan-admin-access", "firewall.disabled-risky-policy", "firewall.vip-risky-host",
+    }
+    files = write_reports(inventory, findings, output_dir=tmp_path, firewall=firewall)
+    payload = json.loads(files.json.read_text(encoding="utf-8"))
+    assert payload["firewall_exposure"]["endpoints"][1]["vip_names"] == ["Camera forward"]
+    assert "fortigate-office.conf" not in files.json.read_text(encoding="utf-8")
+    with files.csv.open(encoding="utf-8-sig", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert rows[0]["original_severity"] == "High" and "30" in rows[0]["firewall_policy_ids"]
+    assert any(row["severity"] == "Info" and row["rule_id"] == "firewall.disabled-risky-policy" for row in rows)
+    assert "Firewall exposure" in files.html.read_text(encoding="utf-8")
+    print_summary(files, findings, exposure=Exposure.INTERNAL, firewall=firewall)
+    summary = capsys.readouterr().out
+    assert "Firewall exposure" in summary and "Internet-exposed" in summary
+
+
+def test_any_service_policy_and_wan_admin_rules():
+    model = FortiGatePolicy(load_fortigate(FIXTURES / "fortigate-any.conf"))
+    _, firewall = apply_firewall(model, Inventory(Path("synthetic.json"), ()), ())
+    assert {item["rule_id"] for item in firewall["findings"]} == {
+        "firewall.wan-any-service", "firewall.wan-admin-access",
+    }
