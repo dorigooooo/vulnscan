@@ -14,7 +14,8 @@ authors = [{ name = "Rodrigo Alonso" }]
 dependencies = ["jinja2>=3.1.6", "rich>=13.7"]
 
 [project.optional-dependencies]
-test = ["pytest>=8.4"]
+dashboard = ["flask>=3.1"]
+test = ["pytest>=8.4", "flask>=3.1"]
 
 [project.scripts]
 vulnscan = "vulnscan.cli:main"

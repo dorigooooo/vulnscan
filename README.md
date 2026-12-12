@@ -125,6 +125,12 @@ Use `false_positive` for an incorrect match or `risk_accepted` for a documented 
 
 Nmap XML can provide recorded MAC addresses and manufacturer labels. Use `--devices asset-export.csv` to merge a local Advanced IP Scanner export by IP before applying the report scope. Inferred device types require both a vendor and a supporting open service. Locally administered MACs are marked as possibly randomized and receive no vendor attribution.
 
+## Read-only dashboard
+
+Install the dashboard extra with `python -m pip install '.[dashboard]'`, then run `vulnscan serve --reports-dir reports`. Open [the local dashboard](http://127.0.0.1:5000/) to browse saved assessments, filter findings, inspect host evidence, and compare two reports. The dashboard reads only existing reports from the configured directory.
+
+The default bind is loopback. `--allow-remote` is required for a non-loopback bind and exposes the dashboard without authentication.
+
 ## Tests
 
 Install the editable package and test runner with `python -m pip install -r requirements.txt`. Run `py -m pytest` on Windows or `python3 -m pytest` on Linux. Advisory tests mock network requests.

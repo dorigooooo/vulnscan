@@ -60,6 +60,15 @@ def compare_reports(old_path: str | Path, new_path: str | Path) -> dict[str, obj
     """
     old = _load_snapshot(Path(old_path))
     new = _load_snapshot(Path(new_path))
+    return _compare_snapshots(old, new)
+
+
+def compare_documents(old: object, new: object, old_name: str, new_name: str) -> dict[str, object]:
+    """Compare documents already read by a caller with its own access policy."""
+    return _compare_snapshots(report_snapshot(old, Path(old_name)), report_snapshot(new, Path(new_name)))
+
+
+def _compare_snapshots(old: _Snapshot, new: _Snapshot) -> dict[str, object]:
     if new.generated_at < old.generated_at:
         raise DiffError("The second report predates the first. Supply the older report first.")
 
@@ -95,6 +104,14 @@ def _load_snapshot(path: Path) -> _Snapshot:
     try:
         with path.open(encoding="utf-8-sig") as stream:
             report = json.load(stream)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise DiffError(f"{path}: {exc}") from exc
+    return report_snapshot(report, path)
+
+
+def report_snapshot(report: object, path: Path) -> _Snapshot:
+    """Validate the fields used for coverage-aware report comparisons."""
+    try:
         if not isinstance(report, dict) or type(report.get("schema_version")) is not int or report["schema_version"] != 1:
             raise DiffError("expected a vulnscan JSON report with schema_version 1")
         generated_at = _report_time(report.get("generated_at"))

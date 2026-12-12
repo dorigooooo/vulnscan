@@ -401,8 +401,7 @@ def write_reports(
         "findings": items,
     }
     active = [item for item in items if item["triage"] is None]
-    groups = _advisory_groups(active)
-    sections = _host_sections(hosts, items, groups)
+    sections, top_risks = report_views(hosts, items)
     summary = _counts(active)
     report["summary"] = {
         "host_count": len(sections),
@@ -426,7 +425,7 @@ def write_reports(
         json_path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
         _write_csv(csv_path, items)
         html_path.write_text(
-            _HTML.render(report=report, sections=sections, top_risks=_top_risks(active, groups)),
+            _HTML.render(report=report, sections=sections, top_risks=top_risks),
             encoding="utf-8", errors="backslashreplace",
         )
         try:
@@ -544,6 +543,13 @@ def _top_risks(items: list[dict], groups: dict[tuple[str, ...], dict]) -> list[d
     return rows
 
 
+def report_views(hosts: list[dict], findings: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Build shared host sections and the ranked risks from saved observations."""
+    active = sorted((item for item in findings if not item.get("triage")), key=_risk_order)
+    groups = _advisory_groups(active)
+    return _host_sections(hosts, findings, groups), _top_risks(active, groups)
+
+
 def _host_sections(hosts: list[dict], findings: list[dict], groups: dict[tuple[str, ...], dict]) -> list[dict]:
     observations = defaultdict(list)
     by_host = defaultdict(list)
@@ -556,7 +562,7 @@ def _host_sections(hosts: list[dict], findings: list[dict], groups: dict[tuple[s
         grouped_by_host[key[0]].append(group)
     sections = []
     for ip in observations.keys() | by_host.keys():
-        items = [item for item in by_host[ip] if item["triage"] is None]
+        items = [item for item in by_host[ip] if not item.get("triage")]
         records = observations[ip]
         device = next((host.get("device") for host in records if host.get("device")), None)
         ungrouped = [item for item in items if _group_key(item) not in groups]
@@ -567,7 +573,7 @@ def _host_sections(hosts: list[dict], findings: list[dict], groups: dict[tuple[s
             "device": device,
             "confirmed": [item for item in ungrouped if not item["review_reason"]],
             "review": [item for item in ungrouped if item["review_reason"]],
-            "suppressed": [item for item in by_host[ip] if item["triage"] is not None],
+            "suppressed": [item for item in by_host[ip] if item.get("triage")],
             "review_count": sum(bool(item["review_reason"]) for item in items),
             "advisory_groups": grouped_by_host[ip],
             "counts": _counts(items),

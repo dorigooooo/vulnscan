@@ -10,6 +10,7 @@ from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
+from ipaddress import ip_address
 
 from .devices import enrich_devices
 from .diff import DiffError, compare_reports
@@ -25,6 +26,9 @@ from .vulndb import CveMatch, NvdClient, NvdError, match_product
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Assess an imported inventory and write JSON, CSV, and HTML reports."""
+    args_list = list(argv) if argv is not None else sys.argv[1:]
+    if args_list[:1] == ["serve"]:
+        return _serve(args_list[1:])
     parser = argparse.ArgumentParser(
         prog="vulnscan",
         description="Assess authorized inventory from existing JSON or Nmap XML files. Scope options filter imported hosts.",
@@ -40,6 +44,7 @@ def main(argv: Sequence[str] | None = None) -> int:
   vulnscan scan.xml --json-stdout
   vulnscan scan.xml --triage-file local-triage.json
   vulnscan scan.xml --devices asset-export.csv
+  vulnscan serve --reports-dir reports
   vulnscan --diff old.json new.json""",
     )
     parser.add_argument("inventory", nargs="?", help="Local JSON or Nmap XML inventory file")
@@ -75,7 +80,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--json-stdout", action="store_true", help="Print the full findings JSON instead of the terminal summary"
     )
-    args = parser.parse_args(argv)
+    args = parser.parse_args(args_list)
     if args.diff is not None:
         if args.inventory is not None or any((
             args.scope, args.targets_file is not None, args.exclude, args.force,
@@ -151,6 +156,34 @@ def main(argv: Sequence[str] | None = None) -> int:
         }, indent=2))
     else:
         print_summary(files, findings, exposure=exposure)
+    return 0
+
+
+def _serve(argv: Sequence[str]) -> int:
+    parser = argparse.ArgumentParser(prog="vulnscan serve", description="Browse saved reports in a read-only dashboard.")
+    parser.add_argument("--reports-dir", default="reports", help="Directory containing saved JSON reports")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=5000, help="TCP port (default: 5000)")
+    parser.add_argument("--allow-remote", action="store_true", help="Allow an unauthenticated non-loopback bind")
+    args = parser.parse_args(argv)
+    try:
+        address = ip_address(args.host)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if not 1 <= args.port <= 65535:
+        parser.error("--port must be between 1 and 65535")
+    if not address.is_loopback and not args.allow_remote:
+        parser.error("A non-loopback bind requires --allow-remote")
+    try:
+        from .dashboard import create_app
+    except ModuleNotFoundError as exc:
+        if exc.name != "flask":
+            raise
+        parser.error("Install the dashboard extra with python -m pip install '.[dashboard]'")
+    app = create_app(args.reports_dir, allow_remote=not address.is_loopback)
+    if not address.is_loopback:
+        print("Warning: the dashboard exposes saved reports without authentication.", file=sys.stderr)
+    app.run(host=str(address), port=args.port, debug=False, use_reloader=False)
     return 0
 
 
