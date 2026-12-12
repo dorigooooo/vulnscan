@@ -8,8 +8,11 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from vulnscan import vulndb
-from vulnscan.inventory import ServiceEvidence
-from vulnscan.services import Severity
+from ipaddress import ip_address
+
+from vulnscan.inventory import HostEvidence, ServiceEvidence
+from vulnscan.report import ReportFinding
+from vulnscan.services import Exposure, Severity
 
 CPE = "cpe:2.3:a:apache:http_server:2.4.59:*:*:*:*:*:*:*"
 SERVICE = ServiceEvidence(443, "open", product="Apache httpd", version="2.4.59", cpes=(CPE,))
@@ -55,6 +58,32 @@ def page(*records, start=0, total=None):
     content = {"startIndex": start, "totalResults": len(records) if total is None else total,
                "vulnerabilities": records}
     return BytesIO(json.dumps(content).encode())
+
+
+@pytest.mark.parametrize(("field", "expected"), [
+    ("versionEndExcluding", "Upgrade to 2.4.60 or later"),
+    ("versionEndIncluding", "release later than 2.4.60"),
+])
+def test_remediation_respects_the_mocked_nvd_boundary(tmp_path, mocked_nvd, field, expected):
+    record = advisory()
+    match = record["cve"]["configurations"][0]["nodes"][0]["cpeMatch"][0]
+    match[field] = "2.4.60"
+    mocked_nvd.side_effect = [page(record)]
+    result = vulndb.NvdClient(tmp_path / "cache.sqlite3").lookup(SERVICE)
+    finding = ReportFinding.from_advisory(HostEvidence(ip_address("192.0.2.1")), SERVICE,
+                                         result.advisories[0], Exposure.INTERNAL)
+    assert expected in finding.remediation
+    assert any("2.4.60" in item for item in finding.evidence)
+
+
+def test_conflicting_nvd_boundaries_remain_generic(tmp_path, mocked_nvd):
+    record = advisory()
+    matches = record["cve"]["configurations"][0]["nodes"][0]["cpeMatch"]
+    matches[0]["versionEndExcluding"] = "2.4.60"
+    matches.append({**matches[0], "versionEndExcluding": "2.4.61"})
+    mocked_nvd.side_effect = [page(record)]
+    result = vulndb.NvdClient(tmp_path / "cache.sqlite3").lookup(SERVICE)
+    assert result.advisories[0].affected_until is None
 
 
 def http_error(status, retry_after=None):

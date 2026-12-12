@@ -89,6 +89,18 @@ class ReportFinding:
     ) -> ReportFinding:
         """Attach an NVD advisory association to its imported endpoint."""
         cpe = _application_cpe(advisory.cpe_name)
+        evidence = (*identity_evidence(service, exposure), f"NVD lookup CPE: {advisory.cpe_name}")
+        remediation = ("Check the installed build and configuration against the vendor advisory. "
+                       "Apply the supported update or mitigation if it is affected.")
+        if advisory.affected_until:
+            upper = advisory.affected_until
+            if advisory.affected_end_inclusive:
+                evidence += (f"NVD lists {upper} as the last affected version (inclusive).",)
+                upgrade = f"Upgrade to a vendor-fixed release later than {upper}."
+            else:
+                evidence += (f"NVD lists {upper} as the exclusive affected-version upper bound.",)
+                upgrade = f"Upgrade to {upper} or later if the vendor confirms the release fixes your package."
+            remediation = f"Verify the installed package against the vendor advisory. {upgrade}"
         return cls(
             ip=host.ip,
             port=service.port,
@@ -96,9 +108,8 @@ class ReportFinding:
             rule_id=advisory.cve_id,
             title=advisory.cve_id,
             severity=advisory.severity,
-            evidence=(*identity_evidence(service, exposure), f"NVD lookup CPE: {advisory.cpe_name}"),
-            remediation="Check the installed build and configuration against the vendor advisory. "
-                        "Apply the supported update or mitigation if it is affected.",
+            evidence=evidence,
+            remediation=remediation,
             review_reason=advisory.review_reason,
             kev_status=advisory.kev_status,
             cvss_score=advisory.cvss_score,

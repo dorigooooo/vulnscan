@@ -30,6 +30,7 @@ _MAX_RETRY_WAIT = 120.0
 _MAX_PAGE_BYTES = 32 * 1024 * 1024
 _COMPONENT = re.compile(r"[a-z0-9._-]+", re.ASCII)
 _RELEASE = re.compile(r"[0-9]+(?:\.[0-9]+){1,3}")
+_BOUNDARY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+:-]{0,63}")
 _CVE_ID = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}")
 _PRODUCTS = {
     "apache httpd": ("apache", "http_server"),
@@ -63,6 +64,8 @@ class CveMatch:
     cvss_source: str | None
     review_reason: str | None
     kev_status: str | None = None
+    affected_until: str | None = None
+    affected_end_inclusive: bool = False
 
     @property
     def needs_review(self) -> bool:
@@ -344,8 +347,10 @@ def _advisory(wrapper: dict, cpe_name: str, product: ProductMatch) -> CveMatch:
     )
     score, source = _cvss(cve.get("metrics"))
     reasons = [product.review_reason] if product.review_reason else []
-    if not _straightforward(cve.get("configurations"), cpe_name):
+    matches = _product_matches(cve.get("configurations"), cpe_name)
+    if matches is None:
         reasons.append("Check the NVD applicability statement for additional products, qualifiers, or conditions.")
+    boundary, inclusive = _shared_boundary(matches) if matches and not reasons else (None, False)
     return CveMatch(
         cve_id=cve["id"],
         cpe_name=cpe_name,
@@ -354,6 +359,8 @@ def _advisory(wrapper: dict, cpe_name: str, product: ProductMatch) -> CveMatch:
         severity=cvss_severity(score) if score is not None else None,
         cvss_source=source,
         review_reason=" ".join(reasons) or None,
+        affected_until=boundary,
+        affected_end_inclusive=inclusive,
     )
 
 
@@ -382,28 +389,44 @@ def _cvss(metrics: object) -> tuple[float | None, str | None]:
     return score, source
 
 
-def _straightforward(configurations: object, cpe_name: str) -> bool:
-    """Trust NVD's version filter while requiring simple product-only applicability."""
+def _product_matches(configurations: object, cpe_name: str) -> list[dict] | None:
+    """Return constraints only for simple applicability to the queried product."""
     product = _cpe_parts(cpe_name)
     configs = _objects(configurations)
     if product is None or not configs:
-        return False
+        return None
+    results = []
     for config in configs:
         nodes = _objects(config.get("nodes"))
         if not _simple_group(config, nodes):
-            return False
+            return None
         for node in nodes:
             matches = _objects(node.get("cpeMatch"))
             if not _simple_group(node, matches) or node.get("children") or node.get("nodes"):
-                return False
+                return None
             for match in matches:
                 criteria = match.get("criteria")
                 parts = _cpe_parts(criteria) if isinstance(criteria, str) else None
                 if match.get("vulnerable") is not True or parts is None or parts[:3] != product[:3]:
-                    return False
+                    return None
                 if any(expected not in {"*", observed} for expected, observed in zip(parts[4:], product[4:])):
-                    return False
-    return True
+                    return None
+                results.append(match)
+    return results
+
+
+def _shared_boundary(matches: list[dict]) -> tuple[str | None, bool]:
+    bounds = set()
+    for match in matches:
+        exclusive = match.get("versionEndExcluding")
+        inclusive = match.get("versionEndIncluding")
+        if (exclusive is None) == (inclusive is None):
+            return None, False
+        value = exclusive if exclusive is not None else inclusive
+        if not isinstance(value, str) or not _BOUNDARY.fullmatch(value):
+            return None, False
+        bounds.add((value, inclusive is not None))
+    return next(iter(bounds)) if len(bounds) == 1 else (None, False)
 
 
 def _simple_group(group: dict, members: list[dict]) -> bool:
