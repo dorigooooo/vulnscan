@@ -1,8 +1,10 @@
+from ipaddress import ip_address
 from pathlib import Path
 
 import pytest
 
 from vulnscan.fortigate import FortiGateError, load_fortigate
+from vulnscan.fortigate_policy import ExposureStatus, FortiGatePolicy
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -60,3 +62,46 @@ def test_encrypted_or_non_text_input_has_safe_instructions(tmp_path, content):
 def test_malformed_file_reports_only_line_number():
     with pytest.raises(FortiGateError, match="near line 4"):
         load_fortigate(FIXTURES / "fortigate-malformed.conf")
+
+
+def test_vip_zone_groups_scheduled_paths_and_disabled_policy():
+    firewall = FortiGatePolicy(load_fortigate(FIXTURES / "fortigate-office.conf"))
+    assert firewall.wan == ("wan1",)
+    camera = firewall.evaluate(ip_address("192.0.2.20"), "tcp", 8080)
+    assert camera.status == ExposureStatus.INTERNET
+    assert camera.policy_ids == ("10", "30") and camera.vip_names == ("Camera forward",)
+    scheduled = firewall.evaluate(ip_address("192.0.2.23"), "tcp", 8443)
+    assert scheduled.status == ExposureStatus.POSSIBLE and scheduled.policy_ids == ("10",)
+    assert any("schedule" in reason for reason in scheduled.reasons)
+    assert firewall.evaluate(ip_address("192.0.2.20"), "udp", 8080).status == ExposureStatus.INTERNAL
+    assert FortiGatePolicy(firewall.config, ("lan",)).evaluate(
+        ip_address("192.0.2.20"), "tcp", 8080
+    ).status == ExposureStatus.INTERNAL
+    with pytest.raises(FortiGateError, match="override"):
+        FortiGatePolicy(firewall.config, ("missing",))
+
+
+def test_translated_port_matching_and_dynamic_destination(tmp_path):
+    original = (FIXTURES / "fortigate-office.conf").read_text(encoding="utf-8")
+    source = tmp_path / "translated.conf"
+    source.write_text(original.replace("set extport 8080", "set extport 10443")
+                      .replace('set dstaddr "Office cameras"', 'set dstaddr "Camera hostname"'), encoding="utf-8")
+    firewall = FortiGatePolicy(load_fortigate(source))
+    external = firewall.evaluate(ip_address("198.51.100.20"), "tcp", 10443)
+    assert external.status == ExposureStatus.INTERNET and external.vip_names == ("Camera forward",)
+    unknown = firewall.evaluate(ip_address("192.0.2.77"), "tcp", 8080)
+    assert unknown.status == ExposureStatus.POSSIBLE and unknown.policy_ids == ("10",)
+    assert any("dynamic" in reason for reason in unknown.reasons)
+
+
+def test_earlier_deny_and_unsupported_path_do_not_produce_false_certainty(tmp_path):
+    source = tmp_path / "ordered.conf"
+    original = (FIXTURES / "fortigate-any.conf").read_text(encoding="utf-8")
+    deny = original[original.index("    edit 99"):original.rindex("end")]
+    source.write_text(original.replace(deny, deny.replace("99", "100").replace("accept", "deny") + deny), encoding="utf-8")
+    ip = ip_address("192.0.2.80")
+    assert FortiGatePolicy(load_fortigate(source)).evaluate(ip, "tcp", 23).status == ExposureStatus.INTERNAL
+    with source.open("a", encoding="utf-8") as stream:
+        stream.write("config firewall central-dnat-map\nend\n")
+    result = FortiGatePolicy(load_fortigate(source)).evaluate(ip, "tcp", 23)
+    assert result.status == ExposureStatus.POSSIBLE and any("Central" in reason for reason in result.reasons)

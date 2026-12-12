@@ -32,6 +32,8 @@ _UNSUPPORTED = {
     "global": "Full multi-VDOM exports require a single-VDOM export.",
     "firewall policy6": "Separate IPv6 policies are unsupported.",
     "firewall vip6": "IPv6 virtual IPs are unsupported.",
+    "firewall address6": "Separate IPv6 address objects are unsupported.",
+    "firewall addrgrp6": "Separate IPv6 address groups are unsupported.",
     "firewall central-dnat-map": "Central destination NAT requires manual review.",
     "firewall proxy-policy": "Proxy policies require manual review.",
     "firewall local-in-policy": "Local-in policies can restrict firewall administration.",
