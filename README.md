@@ -86,6 +86,7 @@ The listed scores are CVSS v3.1 base scores. Local configuration rules assign se
 - **Needs review.** Inferred identities and conditional matches are shown separately from confirmed matches. Verify the installed build and the advisory's applicability before treating a candidate as a confirmed match.
 - **Grouping.** OS-only CPE evidence produces one informational review finding per host. The terminal and HTML group CVEs by host, product, and version. A terminal group shows the highest severity and displays `Confirmed` when it has any confirmed finding. Grouped ports may appear as `tcp/80 +2`, with the individual observations in the reports.
 - **Diff.** Explicit closure establishes that an endpoint exposure was resolved. Missing, filtered, and conflicting observations are listed under `coverage_changes`. Verify installed patches against vendor evidence.
+- **Advisory coverage.** JSON and HTML record whether each endpoint matched advisories, completed a lookup with no results, was skipped, or could not be checked. Repeated endpoint records retain the least conclusive outcome.
 
 For comparisons while a port remains open, record the same `http.url` and `http.method` when a method is available. For TLS, include `tls.server_name` when the collector used SNI and `tls.rejected_protocols` when a deprecated version was explicitly tested and rejected.
 

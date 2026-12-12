@@ -12,6 +12,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from ipaddress import ip_address
 
+from .coverage import AdvisoryCoverage
 from .devices import enrich_devices
 from .diff import DiffError, compare_reports
 from .inventory import HostEvidence, Inventory, ServiceEvidence, load_inventory
@@ -116,10 +117,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     ]
     warnings: list[str] = []
-    catalog = None
-    if not args.no_advisories:
-        advisory_findings, catalog = _advisories(inventory, exposure, warnings)
-        findings.extend(advisory_findings)
+    advisory_findings, catalog, coverage = _advisories(inventory, exposure, warnings, enabled=not args.no_advisories)
+    findings.extend(advisory_findings)
 
     expired = set()
     for index, finding in enumerate(findings):
@@ -145,6 +144,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             advisory_lookup_enabled=not args.no_advisories,
             kev_catalog=catalog,
             warnings=warnings,
+            advisory_coverage=coverage,
         )
     except (OSError, ValueError) as exc:
         parser.error(f"Could not write reports: {exc}")
@@ -207,46 +207,63 @@ def _filter_inventory(
     return inventory
 
 
-def _identified_services(inventory: Inventory) -> Iterator[tuple[HostEvidence, ServiceEvidence]]:
+def _inventory_services(inventory: Inventory) -> Iterator[tuple[HostEvidence, ServiceEvidence]]:
     for host in inventory.hosts:
         for service in host.services:
-            if service.state == "open" and (service.product or service.version or service.cpes):
-                yield host, service
+            yield host, service
 
 
 def _advisories(
-    inventory: Inventory, exposure: Exposure, warnings: list[str]
-) -> tuple[list[ReportFinding], KevCatalog | None]:
+    inventory: Inventory, exposure: Exposure, warnings: list[str], *, enabled: bool
+) -> tuple[list[ReportFinding], KevCatalog | None, list[AdvisoryCoverage]]:
     findings: list[ReportFinding] = []
     matches: list[tuple[HostEvidence, ServiceEvidence, CveMatch]] = []
     os_services: dict[Address, list[ServiceEvidence]] = defaultdict(list)
-    failed_cpes: set[str] = set()
+    failed_cpes: dict[str, str] = {}
+    coverage: list[AdvisoryCoverage] = []
     client: NvdClient | None = None
-    nvd_unavailable = False
-    for host, service in _identified_services(inventory):
+    unavailable_reason = None
+    for host, service in _inventory_services(inventory):
+        endpoint = str(host.ip), service.protocol, service.port
+        if not enabled or service.state != "open" or not (service.product or service.version or service.cpes):
+            reason = "Advisory lookups disabled" if not enabled else (
+                "Port was not recorded open" if service.state != "open" else "No versioned application identity recorded"
+            )
+            coverage.append(AdvisoryCoverage(*endpoint, "skipped", reason))
+            continue
         product = match_product(service)
         cpe_name = product.cpe_name
         if cpe_name is None:
+            coverage.append(AdvisoryCoverage(*endpoint, "skipped", product.review_reason or "Application identity is uncertain"))
             if service.cpes and all(cpe.casefold().startswith(("cpe:/o:", "cpe:2.3:o:")) for cpe in service.cpes):
                 os_services[host.ip].append(service)
             else:
                 findings.append(_identity_review(host, service, exposure, product.review_reason))
             continue
-        if nvd_unavailable or cpe_name in failed_cpes:
+        failure = unavailable_reason or failed_cpes.get(cpe_name)
+        if failure:
+            coverage.append(AdvisoryCoverage(*endpoint, "failed", failure))
             continue
         if client is None:
             try:
                 client = NvdClient()
             except (OSError, sqlite3.Error) as exc:
-                warnings.append(f"NVD lookups are unavailable: {exc}")
-                nvd_unavailable = True
+                unavailable_reason = f"NVD lookups are unavailable: {exc}"
+                warnings.append(unavailable_reason)
+                coverage.append(AdvisoryCoverage(*endpoint, "failed", unavailable_reason))
                 continue
         try:
             result = client.lookup(service)
         except (NvdError, OSError, sqlite3.Error) as exc:
-            failed_cpes.add(cpe_name)
-            warnings.append(f"NVD lookup incomplete for {cpe_name}: {exc}")
+            failure = f"NVD lookup incomplete for {cpe_name}: {exc}"
+            failed_cpes[cpe_name] = failure
+            warnings.append(failure)
+            coverage.append(AdvisoryCoverage(*endpoint, "failed", failure))
             continue
+        if result.advisories:
+            coverage.append(AdvisoryCoverage(*endpoint, "matched", f"NVD returned {len(result.advisories)} advisories"))
+        else:
+            coverage.append(AdvisoryCoverage(*endpoint, "no_matches", "NVD lookup completed with no advisories"))
         if not result.advisories and product.review_reason:
             findings.append(_identity_review(host, service, exposure, product.review_reason))
         matches.extend((host, service, advisory) for advisory in result.advisories)
@@ -264,7 +281,7 @@ def _advisories(
         if catalog is not None:
             advisory = catalog.annotate(advisory)
         findings.append(ReportFinding.from_advisory(host, service, advisory, exposure))
-    return findings, catalog
+    return findings, catalog, coverage
 
 
 def _identity_review(

@@ -22,6 +22,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
+from .coverage import COVERAGE_STATES, AdvisoryCoverage, endpoint_coverage
 from .inventory import HostEvidence, Inventory, ServiceEvidence, Transport
 from .kev import KevCatalog
 from .services import ConfigurationFinding, Exposure, Severity
@@ -380,6 +381,7 @@ def write_reports(
     advisory_lookup_enabled: bool = False,
     kev_catalog: KevCatalog | None = None,
     warnings: Iterable[str] = (),
+    advisory_coverage: Iterable[AdvisoryCoverage] = (),
 ) -> ReportFiles:
     """Write all three formats with the same UTC timestamp and return their paths."""
     generated_at = generated_at if generated_at is not None else datetime.now(UTC)
@@ -388,6 +390,7 @@ def write_reports(
     generated_at = generated_at.astimezone(UTC)
     items = sorted((finding.as_dict() for finding in findings), key=_risk_order)
     hosts = [{**asdict(host), "ip": str(host.ip)} for host in inventory.hosts]
+    coverage = endpoint_coverage(advisory_coverage)
     report = {
         "schema_version": 1,
         "generated_at": generated_at.isoformat(),
@@ -399,6 +402,7 @@ def write_reports(
         "kev_catalog": _catalog_metadata(kev_catalog),
         "hosts": hosts,
         "findings": items,
+        "advisory_coverage": [asdict(item) for item in coverage],
     }
     active = [item for item in items if item["triage"] is None]
     sections, top_risks = report_views(hosts, items)
@@ -409,6 +413,7 @@ def write_reports(
         "review_count": sum(bucket["review"] for bucket in summary.values()),
         "kev_count": sum(bool(item["kev_status"]) for item in active),
         "suppressed_count": len(items) - len(active),
+        "advisory_coverage": {status: sum(item.status == status for item in coverage) for status in COVERAGE_STATES},
         "by_severity": summary,
     }
 
@@ -680,6 +685,10 @@ _HTML = _JINJA.from_string("""<!doctype html>
     {% if report.kev_catalog %}<p>KEV catalog {{ report.kev_catalog.version }} · downloaded {{ report.kev_catalog.fetched_at }}{% if report.kev_catalog.stale %} · cached snapshot{% endif %}</p>{% endif %}
     {% if report.warnings %}<details><summary>Assessment warnings ({{ report.warnings | length }})</summary>
       <ul>{% for warning in report.warnings %}<li>{{ warning }}</li>{% endfor %}</ul>
+    </details>{% endif %}
+    {% if report.advisory_coverage %}<details><summary>Advisory coverage ({{ report.advisory_coverage | length }} endpoints)</summary>
+      <p>{% for status, count in report.summary.advisory_coverage.items() %}{{ status | replace('_', ' ') | capitalize }} {{ count }}{% if not loop.last %} · {% endif %}{% endfor %}</p>
+      <ul>{% for item in report.advisory_coverage %}<li>{{ item.ip }} · {{ item.protocol }}/{{ item.port }} · {{ item.reason }}</li>{% endfor %}</ul>
     </details>{% endif %}
     <h3>Findings by severity</h3>
     <div class="table-wrap"><table>
