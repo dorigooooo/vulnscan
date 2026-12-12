@@ -24,7 +24,7 @@ _FIELDS = {
     "firewall policy": (
         "name srcintf dstintf srcaddr dstaddr service action status schedule "
         "internet-service internet-service-src srcaddr-negate dstaddr-negate service-negate "
-        "users groups fsso-groups match-vip"
+        "users groups fsso-groups match-vip match-vip-only ztna-status internet-service6 internet-service6-src"
     ),
 }
 _UNSUPPORTED = {

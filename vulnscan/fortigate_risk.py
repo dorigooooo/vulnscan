@@ -11,6 +11,7 @@ from .fortigate_policy import (
     ExposureStatus,
     FortiGatePolicy,
     Reachability,
+    includes_all,
     interface_ip,
     setting,
 )
@@ -120,10 +121,12 @@ def _configuration_issues(model: FortiGatePolicy) -> Iterable[_Issue]:
             continue
         if not any(model.ingress(fields.get("srcintf", ()), wan) is True for wan in model.wan):
             continue
-        if not any(value.casefold() == "all" for value in fields.get("srcaddr", ())):
+        if setting(fields, "srcaddr-negate") == "enable" or not includes_all(fields.get("srcaddr", ()), model.groups):
             continue
         disabled = setting(fields, "status") == "disable"
-        all_services = any(value.casefold() == "all" for value in fields.get("service", ()))
+        all_services = setting(fields, "service-negate") != "enable" and includes_all(
+            fields.get("service", ()), model.service_groups,
+        )
         opens_vip = disabled and _references_vip(model, fields.get("dstaddr", ()))
         if all_services or opens_vip:
             yield _Issue(

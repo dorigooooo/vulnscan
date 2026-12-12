@@ -16,6 +16,8 @@ _PORT = re.compile(r"[0-9]{1,5}(?:-[0-9]{1,5})?")
 _BUILTIN_TCP = {"HTTP": 80, "HTTPS": 443, "SSH": 22, "TELNET": 23, "FTP": 21, "RDP": 3389}
 _POLICY_CONDITIONS = ("users", "groups", "fsso-groups", "__uncertain__")
 _POLICY_NEGATION = ("srcaddr-negate", "dstaddr-negate", "service-negate")
+_DYNAMIC_SELECTOR = (*_POLICY_NEGATION, "internet-service", "internet-service6", "match-vip-only")
+_DOC_NETWORKS = tuple(ip_network(value) for value in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "2001:db8::/32"))
 
 
 class ExposureStatus(StrEnum):
@@ -50,7 +52,8 @@ def setting(fields: Fields, key: str, default: str = "") -> str:
 def interface_ip(fields: Fields) -> Address | None:
     values = fields.get("ip", ())
     try:
-        return ip_address(values[0]) if values else None
+        address = ip_address(values[0]) if values else None
+        return address if address is not None and not address.is_unspecified else None
     except ValueError:
         return None
 
@@ -88,6 +91,25 @@ def _network_contains(values: tuple[str, ...], ip: Address) -> bool | None:
         return None
 
 
+def _public_candidate(address: Address) -> bool:
+    return (address.is_global and not address.is_multicast) or any(address in network for network in _DOC_NETWORKS)
+
+
+def includes_all(names: tuple[str, ...], groups: dict[str, Fields]) -> bool:
+    """Identify an unconditional ALL member in a chain of simple groups."""
+    pending = list(names)
+    seen: set[str] = set()
+    while pending:
+        name = pending.pop()
+        if name.casefold() == "all":
+            return True
+        group = groups.get(name)
+        if group and name not in seen and "__uncertain__" not in group and setting(group, "exclude") != "enable":
+            seen.add(name)
+            pending.extend(group.get("member", ()))
+    return False
+
+
 class FortiGatePolicy:
     """Conservative model of a single export's ingress policies and static VIPs."""
 
@@ -110,6 +132,8 @@ class FortiGatePolicy:
             if setting(fields, "role").casefold() == "wan" or _WAN.fullmatch(name)
         )
         self.warnings = list(config.warnings)
+        if any(setting(fields, "type") in {"fqdn", "wildcard-fqdn"} for fields in self.addresses.values()):
+            self.warnings.append("FQDN address objects are evaluated without DNS and may leave reachability uncertain.")
         if not self.wan:
             self.warnings.append("No WAN interface could be identified. Specify recorded interface names with --wan-interfaces.")
         self.invalid_policies = any(not re.fullmatch(r"[0-9]{1,10}", name) for name in self.policies)
@@ -151,7 +175,7 @@ class FortiGatePolicy:
                     continue
                 for route in self._destinations(policy, ip, port, protocol, wan):
                     service = self._service(policy.get("service", ()), protocol, route.port)
-                    if service is False and not self._dynamic(policy):
+                    if service is False and route.uncertainty is None and not self._dynamic(policy):
                         continue
                     uncertainty = self._conditions(policy, route, ingress, service, wan)
                     denied = False
@@ -176,6 +200,8 @@ class FortiGatePolicy:
                         uncertainty.add("An earlier deny policy may affect this path.")
                     if denied:
                         continue
+                    if not route.vip and not _public_candidate(route.ip):
+                        uncertainty.add("Non-public destination requires verification of upstream routing or NAT.")
                     policy_ids.add(policy_id)
                     if route.vip:
                         vip_names.add(route.vip)
@@ -191,7 +217,7 @@ class FortiGatePolicy:
         return Reachability(status, tuple(sorted(policy_ids, key=int)), tuple(sorted(vip_names)), tuple(sorted(reasons)))
 
     def _dynamic(self, fields: Fields) -> bool:
-        return any(setting(fields, key) == "enable" for key in (*_POLICY_NEGATION, "internet-service"))
+        return any(setting(fields, key) == "enable" for key in _DYNAMIC_SELECTOR)
 
     def _conditions(self, fields: Fields, route: _Route, ingress: bool | None, service: bool | None, wan: str) -> set[str]:
         reasons = set()
@@ -203,9 +229,11 @@ class FortiGatePolicy:
             reasons.add("The WAN interface is recorded administratively down.")
         if setting(fields, "schedule") != "always":
             reasons.add("Policy schedule is conditional or missing.")
-        if not any(name.casefold() == "all" for name in fields.get("srcaddr", ())):
+        if not includes_all(fields.get("srcaddr", ()), self.groups):
             reasons.add("Source addresses may restrict internet traffic.")
-        if self._dynamic(fields) or setting(fields, "internet-service-src") == "enable" or any(
+        if self._dynamic(fields) or any(setting(fields, key) == "enable" for key in (
+            "internet-service-src", "internet-service6-src", "ztna-status",
+        )) or any(
             key in fields for key in _POLICY_CONDITIONS
         ) or setting(fields, "action", "deny") not in {"accept", "deny"}:
             reasons.add("Policy has unsupported selectors or identity restrictions.")
@@ -293,6 +321,10 @@ class FortiGatePolicy:
         if (binding is None or not mapped or not external or "__uncertain__" in fields
                 or fields.get("src-filter") or fields.get("service")):
             uncertainty = "VIP uses an unsupported mapping, filter, or interface binding."
+        if external is not None:
+            edge_ip = interface_ip(self.interfaces[wan]) if external[0].is_unspecified else external[0]
+            if edge_ip is None or not _public_candidate(edge_ip):
+                uncertainty = "VIP external address requires verification of upstream routing or NAT."
         translated = mapped[0] if mapped and outward else ip
         if mapped and mapped[0] != mapped[1]:
             uncertainty = "VIP has a mapped address range requiring manual review."

@@ -100,6 +100,7 @@ def test_translated_port_matching_and_dynamic_destination(tmp_path):
     unknown = firewall.evaluate(ip_address("192.0.2.77"), "tcp", 8080)
     assert unknown.status == ExposureStatus.POSSIBLE and unknown.policy_ids == ("10",)
     assert any("dynamic" in reason for reason in unknown.reasons)
+    assert any("without DNS" in warning for warning in firewall.warnings)
 
 
 def test_earlier_deny_and_unsupported_path_do_not_produce_false_certainty(tmp_path):
