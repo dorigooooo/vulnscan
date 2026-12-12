@@ -21,8 +21,9 @@ from werkzeug.serving import make_server
 
 from .dashboard_template import PAGE
 from .diff import DiffError, compare_documents, report_snapshot
+from .fortigate_policy import ExposureStatus
 from .metrics import HEALTH_TABLE
-from .report import report_views
+from .report import FIREWALL_FINDING, FIREWALL_SECTION, report_views
 from .report_names import report_label, time_from_value
 
 _REPORT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,230}\.json")
@@ -74,7 +75,8 @@ def create_app(reports_directory: str | Path, *, allow_remote: bool = False) -> 
     root = Path(reports_directory).resolve()
     app = Flask(__name__, static_folder=None)
     app.config.update(DEBUG=False, TRUSTED_HOSTS=None if allow_remote else ["localhost", "127.0.0.1", "[::1]"])
-    app.jinja_loader = DictLoader({"dashboard.html": PAGE, "health.html": HEALTH_TABLE})
+    app.jinja_loader = DictLoader({"dashboard.html": PAGE, "health.html": HEALTH_TABLE,
+                                  "firewall.html": FIREWALL_SECTION, "firewall_finding.html": FIREWALL_FINDING})
     app.jinja_env.autoescape = True
     metadata: dict[str, tuple[tuple[int, ...], dict]] = {}
 
@@ -192,7 +194,7 @@ def create_app(reports_directory: str | Path, *, allow_remote: bool = False) -> 
         findings = [(index, item) for index, item in enumerate(document["findings"])
                     if (not triaged or item["triage"]) and _matches(item, filters)]
         sort = request.args.get("sort", "severity")
-        keys = {"severity": lambda item: _SEVERITIES.index(item["severity"]),
+        keys = {"severity": lambda item: (_SEVERITIES.index(item["severity"]), item.get("firewall_priority") == "Lower"),
                 "ip": lambda item: _ip_sort(item["ip"]),
                 "rule": lambda item: item["rule_id"].casefold(),
                 "product": lambda item: (item["product"] or "").casefold(),
@@ -266,7 +268,46 @@ def _read_report(root: Path, name: str) -> dict:
             finding["evidence"] = []
         if not isinstance(finding.get("triage"), dict):
             finding["triage"] = None
+        finding["firewall"] = _path_evidence(finding.get("firewall"))
+        if finding.get("firewall_priority") not in ("Elevated", "Review", "Lower"):
+            finding["firewall_priority"] = None
+        if finding.get("original_severity") not in _SEVERITIES:
+            finding["original_severity"] = "Unrated"
+    document["firewall_exposure"] = _firewall_view(document.get("firewall_exposure"))
     return document
+
+
+def _strings(value: object) -> list[str]:
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
+def _path_evidence(value: object) -> dict | None:
+    if not isinstance(value, dict) or value.get("status") not in tuple(ExposureStatus):
+        return None
+    return {"status": value["status"], **{key: _strings(value.get(key)) for key in ("policy_ids", "vip_names", "reasons")}}
+
+
+def _firewall_view(value: object) -> dict | None:
+    if not isinstance(value, dict) or not isinstance(value.get("counts"), dict):
+        return None
+    findings = value.get("findings")
+    endpoints = value.get("endpoints")
+    issues = [{**item, "evidence": _strings(item.get("evidence"))} for item in findings[:100]
+              if isinstance(item, dict) and isinstance(item.get("severity"), str)] if isinstance(findings, list) else []
+    paths = []
+    if isinstance(endpoints, list):
+        for endpoint in endpoints[:100]:
+            if isinstance(endpoint, dict) and (evidence := _path_evidence(endpoint)) is not None:
+                paths.append({**endpoint, **evidence, "observed_states": _strings(endpoint.get("observed_states"))})
+    return {
+        "counts": {label.value: _count(value["counts"].get(label.value)) for label in ExposureStatus},
+        "wan_interfaces": _strings(value.get("wan_interfaces")),
+        "warnings": _strings(value.get("warnings")),
+        "endpoints": paths,
+        "findings": issues,
+        "more_endpoints": isinstance(endpoints, list) and len(endpoints) > 100,
+        "more_findings": isinstance(findings, list) and len(findings) > 100,
+    }
 
 
 def _report_list(root: Path, cache: dict[str, tuple[tuple[int, ...], dict]]) -> list[dict]:

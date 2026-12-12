@@ -17,6 +17,8 @@ class Settings:
     scans_dir: str = "scans"
     reports_dir: str = "reports"
     triage_file: str | None = None
+    fortigate: str | None = None
+    wan_interfaces: tuple[str, ...] = ()
 
 
 def load_settings(path: str | None = None) -> Settings:
@@ -28,7 +30,7 @@ def load_settings(path: str | None = None) -> Settings:
         if len(raw) > 65536:
             raise ValueError("settings exceed 64 KiB")
         data = tomllib.loads(raw.decode("utf-8-sig"))
-        known = {"scope", "exclude", "exposure", "scans_dir", "reports_dir", "triage_file"}
+        known = {"scope", "exclude", "exposure", "scans_dir", "reports_dir", "triage_file", "fortigate", "wan_interfaces"}
         if unknown := data.keys() - known:
             raise ValueError("unknown setting: " + ", ".join(sorted(unknown)))
 
@@ -45,7 +47,8 @@ def load_settings(path: str | None = None) -> Settings:
             return item
 
         return Settings(ranges("scope"), ranges("exclude"), Exposure(value("exposure", "internal")),
-                        value("scans_dir", "scans"), value("reports_dir", "reports"), value("triage_file", "") or None)
+                        value("scans_dir", "scans"), value("reports_dir", "reports"), value("triage_file", "") or None,
+                        value("fortigate", "") or None, ranges("wan_interfaces"))
     except FileNotFoundError:
         if path is None:
             return Settings()

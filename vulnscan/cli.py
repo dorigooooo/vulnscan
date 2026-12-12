@@ -20,6 +20,9 @@ from .collection import CollectionContext
 from .coverage import AdvisoryCoverage
 from .devices import enrich_devices
 from .diff import DiffError, compare_reports
+from .fortigate import load_fortigate
+from .fortigate_policy import FortiGatePolicy
+from .fortigate_risk import apply_firewall
 from .inventory import HostEvidence, Inventory, ServiceEvidence, load_inventory
 from .kev import KevCatalog, KevError, load_kev
 from .local import Parser, local_action, newest_xml, welcome
@@ -87,6 +90,7 @@ def _run(argv: Sequence[str] | None) -> int:
   vulnscan scan.xml --triage-file local-triage.json
   vulnscan scan.xml --devices asset-export.csv
   vulnscan scan.xml --vantage "Lab management VLAN"
+  vulnscan analyze scan.xml --fortigate policy.conf --wan-interfaces wan1,wan2
   vulnscan serve --reports-dir reports
   vulnscan serve --no-browser
   vulnscan --diff old.json new.json""",
@@ -122,6 +126,9 @@ def _run(argv: Sequence[str] | None) -> int:
     parser.add_argument("--debug", action="store_true", help="Show tracebacks for reported errors")
     parser.add_argument("--devices", help="Merge a local Advanced IP Scanner CSV export")
     parser.add_argument("--vantage", help="Record the collection vantage point for report comparisons")
+    parser.add_argument("--fortigate", metavar="PATH", help="Read an unencrypted local FortiOS text backup")
+    parser.add_argument("--wan-interfaces", action="append", metavar="NAME[,NAME]",
+                        help="Override detected WAN interfaces with recorded names. Repeat or separate names with commas.")
     parser.add_argument("--triage-file", help="Local JSON triage decisions (default: ~/.vulnscan/triage.json, if present)")
     parser.add_argument(
         "--no-advisories", action="store_true", help="Run local configuration and TLS checks only"
@@ -137,6 +144,7 @@ def _run(argv: Sequence[str] | None) -> int:
             args.scope, args.targets_file is not None, args.exclude, args.force,
             args.exposure is not None, args.output is not None, args.no_advisories,
             args.triage_file is not None, args.devices is not None, args.vantage is not None,
+            args.fortigate is not None, args.wan_interfaces is not None,
         )):
             parser.error("--diff takes two report paths and cannot be combined with inventory assessment options")
         try:
@@ -165,7 +173,18 @@ def _run(argv: Sequence[str] | None) -> int:
     if args.force and not (args.scope or args.targets_file is not None):
         parser.error("--force requires --scope or --targets-file")
     exposure = args.exposure if args.exposure is not None else defaults.exposure
+    backup = args.fortigate or defaults.fortigate
+    interfaces = tuple(name.strip() for arg in args.wan_interfaces for name in arg.split(",")) if (
+        args.wan_interfaces is not None
+    ) else defaults.wan_interfaces
+    if interfaces and (not backup or not all(interfaces)):
+        parser.error("--wan-interfaces requires a FortiGate backup and nonempty interface names.")
+    firewall_model = None
     try:
+        if backup:
+            with metrics.measure("firewall import", 1) as stage:
+                firewall_model = FortiGatePolicy(load_fortigate(backup), interfaces)
+                stage.errors["configuration warning"] += len(firewall_model.warnings)
         with metrics.measure("import") as stage:
             inventory = load_inventory(args.inventory)
             stage.items = len(inventory.hosts)
@@ -213,6 +232,11 @@ def _run(argv: Sequence[str] | None) -> int:
             findings[index] = replace(finding, triage=decision)
     warnings.extend(f"Triage expired for {key}. The finding is active again." for key in sorted(expired))
     metrics.stages["triage apply"].errors["expired decision"] += len(expired)
+    firewall = None
+    if firewall_model is not None:
+        with metrics.measure("firewall exposure") as stage:
+            findings, firewall = apply_firewall(firewall_model, inventory, findings)
+            stage.items = len(firewall["endpoints"])
 
     for warning in (*inventory.warnings, *warnings):
         print(f"{inventory.source}: {warning}", file=sys.stderr)
@@ -229,18 +253,22 @@ def _run(argv: Sequence[str] | None) -> int:
             advisory_coverage=coverage,
             collection=collection,
             metrics=metrics,
+            firewall=firewall,
         )
     except (OSError, ValueError) as exc:
         parser.error(f"Could not write reports: {exc}. Check write access with `vulnscan doctor`, "
                      "or set a writable folder with `vulnscan analyze PATH_TO.xml --output OUTPUT_DIR`.")
     if args.json_stdout:
-        print(json.dumps({
+        document = {
             "exposure": exposure,
             "findings": [finding.as_dict() for finding in findings],
             "reports": files.as_dict(),
-        }, indent=2))
+        }
+        if firewall is not None:
+            document["firewall_exposure"] = firewall
+        print(json.dumps(document, indent=2))
     else:
-        print_summary(files, findings, exposure=exposure)
+        print_summary(files, findings, exposure=exposure, firewall=firewall)
     if args.metrics:
         metrics.print(stderr=args.json_stdout)
     return 0

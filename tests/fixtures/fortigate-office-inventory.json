@@ -1,0 +1,24 @@
+{
+  "hosts": [
+    {
+      "ip": "192.0.2.20",
+      "hostnames": ["camera.example"],
+      "services": [
+        {
+          "port": 8080,
+          "state": "open",
+          "name": "http",
+          "http": {"scheme": "http", "admin_panel": true}
+        },
+        {"port": 8443, "state": "open", "name": "redis"},
+        {"port": 22, "state": "open", "name": "ssh"},
+        {"port": 8444, "state": "closed"}
+      ]
+    },
+    {
+      "ip": "192.0.2.40",
+      "hostnames": ["internal-db.example"],
+      "services": [{"port": 5432, "state": "open", "name": "postgresql"}]
+    }
+  ]
+}

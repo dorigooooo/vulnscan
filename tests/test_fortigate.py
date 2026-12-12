@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from vulnscan.cli import main
+from vulnscan.dashboard import create_app
 from vulnscan.fortigate import FortiGateError, load_fortigate
 from vulnscan.fortigate_policy import ExposureStatus, FortiGatePolicy
 from vulnscan.fortigate_risk import apply_firewall
@@ -149,3 +151,31 @@ def test_any_service_policy_and_wan_admin_rules():
     assert {item["rule_id"] for item in firewall["findings"]} == {
         "firewall.wan-any-service", "firewall.wan-admin-access",
     }
+
+
+def test_cli_toml_dashboard_and_escaping(tmp_path, capsys):
+    backup = tmp_path / "private-config-filename.conf"
+    fixture = (FIXTURES / "fortigate-office.conf").read_text(encoding="utf-8")
+    backup.write_text(fixture.replace("Camera forward", "<script>fake-vip</script>").replace(
+        "set role wan", "set role wan\n        set password ENC DO-NOT-RETAIN"
+    ), encoding="utf-8")
+    settings = tmp_path / "settings.toml"
+    settings.write_text(f'fortigate = "{backup.as_posix()}"\nwan_interfaces = ["lan"]\n', encoding="utf-8")
+    args = ["analyze", str(FIXTURES / "fortigate-office-inventory.json"), "--config", str(settings),
+            "--no-advisories", "--output", str(tmp_path / "reports"), "--json-stdout"]
+    assert main([*args, "--wan-interfaces", "wan1"]) == 0
+    captured = capsys.readouterr()
+    doc = json.loads(captured.out)
+    assert doc["firewall_exposure"]["wan_interfaces"] == ["wan1"]
+    assert any(endpoint["observed_states"] == ["closed"] for endpoint in doc["firewall_exposure"]["endpoints"])
+    critical = next(item for item in doc["findings"] if item["rule_id"] == "http.admin-over-http")
+    assert critical["severity"] == "Critical" and critical["original_severity"] == "High"
+    paths = {kind: Path(path) for kind, path in doc["reports"].items()}
+    with create_app(paths["json"].parent).test_client() as client:
+        page = client.get(f'/reports/{paths["json"].name}')
+        assert page.status_code == 200 and "Firewall exposure" in page.text
+        assert "&lt;script&gt;fake-vip&lt;/script&gt;" in page.text and "<script>fake-vip</script>" not in page.text
+        detail = client.get(f'/reports/{paths["json"].name}/findings/0')
+        assert "Internet-exposed" in detail.text and "Original severity High" in detail.text
+    for output in (captured.out, captured.err, *(path.read_text(encoding="utf-8-sig") for path in paths.values())):
+        assert "DO-NOT-RETAIN" not in output and backup.name not in output

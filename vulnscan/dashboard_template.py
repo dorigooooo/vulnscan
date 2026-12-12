@@ -77,6 +77,7 @@ PAGE = """<!doctype html>
   <button type="button" data-copy="copy-triage" hidden>Copy triage command</button></p>{% endif %}
   <p id="copy-status" role="status"></p>
   {% if item.product %}<p>{{ item.product }} {{ item.version or '' }}</p>{% endif %}
+  {% include 'firewall_finding.html' %}
   {% if item.triage %}<p><strong>{{ item.triage.status | replace('_', ' ') }}</strong> · {{ item.triage.owner }} · expires {{ item.triage.expires }}</p><p>{{ item.triage.reason }}</p>{% endif %}
   {% if item.review_reason %}<p>{{ item.review_reason }}</p>{% endif %}
   {% if item.description %}<p>{{ item.description }}</p>{% endif %}
@@ -99,7 +100,8 @@ PAGE = """<!doctype html>
     <td>{{ entry.ip }}{% if entry.port is not none %}<br>{{ entry.protocol }}/{{ entry.port }}{% endif %}</td>
     <td>{{ entry.product or '—' }} {{ entry.version or '' }}</td>
     <td><span class="badge {{ entry.severity | lower }}">{{ entry.severity }}</span></td>
-    <td>{{ status_label(entry) | replace('_', ' ') }}{% if entry.kev_status %}<br><strong class="kev">{{ entry.kev_status }}</strong>{% endif %}</td>
+    <td>{{ status_label(entry) | replace('_', ' ') }}{% if entry.kev_status %}<br><strong class="kev">{{ entry.kev_status }}</strong>{% endif %}
+      {% if entry.firewall %}<br>{{ entry.firewall.status }}{% endif %}</td>
   </tr>{% else %}<tr><td colspan="5">No findings match this view.</td></tr>{% endfor %}
   </tbody></table></div>{{ pagination() }}
 {% endmacro %}
@@ -130,6 +132,7 @@ PAGE = """<!doctype html>
     {% if report.summary.suppressed_count %}<div class="metric">Suppressed<strong>{{ report.summary.suppressed_count }}</strong></div>{% endif %}</section>
   {% if report.warnings %}<section><details><summary>Assessment warnings</summary><ul>{% for warning in report.warnings %}<li>{{ warning }}</li>{% endfor %}</ul></details></section>{% endif %}
   {% if report.advisory_coverage %}<section><h2>Advisory coverage</h2><ul>{% for status, count in report.summary.advisory_coverage.items() %}<li>{{ status | replace('_', ' ') | capitalize }} · {{ count }}</li>{% endfor %}</ul></section>{% endif %}
+  {% set firewall = report.firewall_exposure %}{% include 'firewall.html' %}
   <section><h2>Findings by severity</h2><ul class="breakdown">{% for label, count, width in breakdown %}
     <li><strong class="{{ label | lower }}">{{ label }}</strong>
       <svg class="{{ label | lower }}" viewBox="0 0 100 3" preserveAspectRatio="none" aria-hidden="true"><rect width="{{ width }}" height="3" rx="1" fill="currentColor"/></svg>

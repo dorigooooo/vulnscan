@@ -756,6 +756,7 @@ FIREWALL_SECTION = """
       <ul>{% for line in issue.evidence %}<li>{{ line }}</li>{% endfor %}</ul>
       <p><strong>Remediation</strong> {{ issue.remediation }}</p></article>
   {% else %}<p>No firewall configuration rules matched.</p>{% endfor %}
+  {% if firewall.get('more_findings') %}<p>See the exported report for the remaining firewall findings.</p>{% endif %}
   {% if firewall.endpoints %}<details><summary>Recorded endpoint paths</summary>
     <div class="table-wrap"><table><thead><tr><th scope="col">Endpoint</th><th scope="col">Recorded state</th><th scope="col">Exposure</th>
       <th scope="col">Policy and VIP evidence</th></tr></thead><tbody>
