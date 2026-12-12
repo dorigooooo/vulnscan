@@ -101,6 +101,10 @@ def test_translated_port_matching_and_dynamic_destination(tmp_path):
     assert unknown.status == ExposureStatus.POSSIBLE and unknown.policy_ids == ("10",)
     assert any("dynamic" in reason for reason in unknown.reasons)
     assert any("without DNS" in warning for warning in firewall.warnings)
+    source.write_text(source.read_text(encoding="utf-8").replace("extip 198.51.100.20", "extip 0.0.0.0"),
+                      encoding="utf-8")
+    wan_bound = FortiGatePolicy(load_fortigate(source)).evaluate(ip_address("198.51.100.10"), "tcp", 10443)
+    assert wan_bound.status == ExposureStatus.INTERNET and wan_bound.vip_names == ("Camera forward",)
 
 
 def test_earlier_deny_and_unsupported_path_do_not_produce_false_certainty(tmp_path):
@@ -152,6 +156,18 @@ def test_any_service_policy_and_wan_admin_rules():
     assert {item["rule_id"] for item in firewall["findings"]} == {
         "firewall.wan-any-service", "firewall.wan-admin-access",
     }
+
+
+def test_vip_risk_does_not_require_the_forwarded_port_in_the_inventory():
+    ip = ip_address("192.0.2.20")
+    inventory = Inventory(Path("synthetic.json"), (HostEvidence(ip, services=(ServiceEvidence(22, "open"),)),))
+    model = FortiGatePolicy(load_fortigate(FIXTURES / "fortigate-office.conf"))
+    _, firewall = apply_firewall(model, inventory, (
+        ReportFinding(ip, 22, "tcp", "example", "Example", Severity.HIGH, (), "Review"),
+    ))
+    issue = next(entry for entry in firewall["findings"] if entry["rule_id"] == "firewall.vip-risky-host")
+    assert issue["vip_name"] == "Camera forward" and issue["severity"] == Severity.MEDIUM
+    assert "Verify whether an enabled policy" in issue["evidence"][1]
 
 
 def test_cli_toml_dashboard_and_escaping(tmp_path, capsys):

@@ -155,6 +155,13 @@ class FortiGatePolicy:
                 unknown = True
         return None if unknown else False
 
+    def configured_vips(self, ip: Address) -> tuple[str, ...]:
+        """Identify recorded WAN VIP mappings for a host independently of coverage."""
+        return tuple(name for name, fields in self.vips.items()
+                     if setting(fields, "status") != "disable"
+                     and _contains(_span(setting(fields, "mappedip")), ip) is True
+                     and any(self.ingress(fields.get("extintf", ("any",)), wan) is not False for wan in self.wan))
+
     def evaluate(self, ip: Address, protocol: str, port: int) -> Reachability:
         """Classify a single endpoint against enabled policies in file order."""
         confirmed = False
@@ -313,6 +320,9 @@ class FortiGatePolicy:
             return _Route(ip, port, name, "VIP mapping type requires manual review.")
         mapped = _span(setting(fields, "mappedip"))
         external = _span(setting(fields, "extip"))
+        if external and external[0] == external[1] and external[0].is_unspecified:
+            wan_address = interface_ip(self.interfaces[wan])
+            external = (wan_address, wan_address) if wan_address and wan_address.version == external[0].version else None
         inward = _contains(mapped, ip)
         outward = _contains(external, ip)
         if inward is False and outward is False:
@@ -322,8 +332,7 @@ class FortiGatePolicy:
                 or fields.get("src-filter") or fields.get("service")):
             uncertainty = "VIP uses an unsupported mapping, filter, or interface binding."
         if external is not None:
-            edge_ip = interface_ip(self.interfaces[wan]) if external[0].is_unspecified else external[0]
-            if edge_ip is None or not _public_candidate(edge_ip):
+            if not _public_candidate(external[0]):
                 uncertainty = "VIP external address requires verification of upstream routing or NAT."
         translated = mapped[0] if mapped and outward else ip
         if mapped and mapped[0] != mapped[1]:

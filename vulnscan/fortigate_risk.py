@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, replace
 
@@ -72,20 +72,25 @@ def apply_firewall(
 
     high_hosts = {item.ip for item in updated if item.severity in {Severity.HIGH, Severity.CRITICAL} and item.triage is None}
     issues = list(_configuration_issues(model))
-    correlated: dict[tuple[Address, str], Reachability] = {}
+    correlated: dict[Address, dict[str, Reachability]] = defaultdict(dict)
     for (ip, protocol, port), reach in endpoints.items():
         if ip in high_hosts and "open" in states[ip, protocol, port]:
             for vip in reach.vip_names:
-                target = ip, vip
-                if target not in correlated or reach.status == ExposureStatus.INTERNET:
-                    correlated[target] = reach
-    for (ip, vip), reach in correlated.items():
-        issues.append(_Issue(
-            "firewall.vip-risky-host", "VIP path to a host with High or Critical findings", Severity.HIGH, str(ip),
-            (f"VIP {vip}", reach.status.value, "Candidate policies " + ", ".join(reach.policy_ids)),
-            "Review the port forward and restrict its source scope. Address the host findings before retaining WAN access.",
-            vip_name=vip,
-        ))
+                if vip not in correlated[ip] or reach.status == ExposureStatus.INTERNET:
+                    correlated[ip][vip] = reach
+    for ip in sorted(high_hosts, key=lambda address: (address.version, int(address))):
+        candidates = set(correlated[ip]) | set(model.configured_vips(ip))
+        for vip in sorted(candidates):
+            reach = correlated[ip].get(vip)
+            evidence = (reach.status.value, "Candidate policies " + ", ".join(reach.policy_ids)) if reach else (
+                "Configured WAN VIP mapping. Verify whether an enabled policy permits the forward.",
+            )
+            issues.append(_Issue(
+                "firewall.vip-risky-host", "VIP maps to a host with High or Critical findings",
+                Severity.HIGH if reach else Severity.MEDIUM, str(ip), (f"VIP {vip}", *evidence),
+                "Review the port forward and restrict its source scope. Address the host findings before retaining WAN access.",
+                vip_name=vip,
+            ))
     counts = Counter(item.status.value for item in endpoints.values())
     return updated, {
         "wan_interfaces": list(model.wan),
