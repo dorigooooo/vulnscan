@@ -5,6 +5,7 @@ __pycache__/
 *.db
 .venv/
 .env
+OVERNIGHT_NOTES.md
 
 # scan data and reports - never commit client data
 *.xml

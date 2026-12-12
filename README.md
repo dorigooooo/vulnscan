@@ -42,7 +42,7 @@ Use `--no-advisories` for configuration and TLS checks without NVD or KEV reques
 
 ## Example workflow
 
-1. Export an authorized Nmap collection to `scan.xml`. In your collection command, Nmap's `-sV` option records service versions and `-oX scan.xml` selects XML output. You can also start with a JSON inventory. [Nmap service version detection](https://nmap.org/book/man-version-detection.html) · [Nmap XML output](https://nmap.org/book/man-output.html)
+1. Export an authorized Nmap collection to `scan.xml`. In your collection command, Nmap's `-sV` option records service versions and `-oX scan.xml` selects XML output. The importer also reads recorded `ssl-cert`, `ssl-enum-ciphers`, `http-headers`, and `http-title` results. You can also start with a JSON inventory. [Nmap service version detection](https://nmap.org/book/man-version-detection.html) · [Nmap XML output](https://nmap.org/book/man-output.html)
 2. Import the file and assess the selected hosts. The example keeps records under `192.0.2.0/24` and excludes `192.0.2.1`.
 
    ```text
@@ -102,7 +102,7 @@ JSON uses a `hosts` array. Each host has an `ip` and may include `status`, `host
 }
 ```
 
-For TLS assessments, attach a `tls` object to the service. For example, `{"protocols": ["TLSv1", "TLSv1.2"], "expires_at": "2026-01-15T09:00:00Z", "self_signed": true, "subject": "CN=console.example", "issuer": "CN=console.example"}` records supported versions and server certificate details. Supply `self_signed` only when the collector has determined it. Nmap XML imports service fields, so use JSON to supply these certificate and protocol observations.
+For TLS assessments, JSON producers can attach a `tls` object to the service. For example, `{"protocols": ["TLSv1", "TLSv1.2"], "expires_at": "2026-01-15T09:00:00Z", "self_signed": true, "subject": "CN=console.example", "issuer": "CN=console.example"}` records supported versions and server certificate details. Supply `self_signed` only when the collector has determined it. Nmap certificate subjects and issuers alone do not establish self-signature.
 
 ## Tests
 

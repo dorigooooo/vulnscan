@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Literal, TypeAlias, cast
 from xml.etree import ElementTree
 
+from .nmap_evidence import port_observations
 from .targets import Address, TargetScope
 
 HostStatus: TypeAlias = Literal["up", "down", "unknown", "skipped"]
@@ -42,8 +43,8 @@ class InventoryError(ValueError):
 class ServiceEvidence:
     """One explicit port observation and its available service metadata.
 
-    Confidence uses Nmap's 0–10 scale. The optional HTTP and TLS objects are
-    supplied by JSON producers and carry their observations as collected.
+    Confidence uses Nmap's 0–10 scale. HTTP and TLS objects carry observations
+    from JSON producers or supported Nmap script output.
     """
 
     port: int
@@ -164,6 +165,7 @@ def _nmap_service(port: ElementTree.Element) -> dict[str, object]:
             confidence=_xml_integer(service.get("conf"), max_digits=2),
             cpes=[cpe.text for cpe in service.findall("cpe") if cpe.text],
         )
+    record.update(port_observations(port, service))
     return record
 
 
