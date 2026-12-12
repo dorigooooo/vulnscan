@@ -69,6 +69,10 @@ button, input, select { font: inherit; min-height: 2.25rem; border: 1px solid va
 input, select { display: block; width: 100%; color: var(--text); background: var(--surface); }
 button { background: var(--accent); color: var(--accent-fg); cursor: pointer; }
 button[hidden] { display: none; }
+.theme-control { display: inline-grid; place-items: center; width: 2.5rem; height: 2.5rem; margin-inline-start: auto; }
+.theme-control svg { width: 1.15rem; height: 1.15rem; fill: none; stroke: currentColor; stroke-width: 1.8;
+  stroke-linecap: round; stroke-linejoin: round; }
+.theme-control svg[hidden] { display: none; }
 a { color: var(--accent); text-underline-offset: .16em; }
 a, button, tbody tr { transition: background-color 160ms ease; }
 a:hover { background-color: var(--raised); }

@@ -17,6 +17,8 @@ function applyTheme(choice) {
     delete document.documentElement.dataset.theme;
   }
   theme.setAttribute("aria-pressed", String(dark));
+  theme.querySelector("[data-theme-sun]").toggleAttribute("hidden", !dark);
+  theme.querySelector("[data-theme-moon]").toggleAttribute("hidden", dark);
 }
 
 if (theme) {

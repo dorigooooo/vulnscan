@@ -41,7 +41,15 @@ PAGE = """<!doctype html>
     <label>Search findings<input name="q" maxlength="250" type="search"></label><button type="submit">Search</button>
   </form>
 {% endif %}
-  <button type="button" data-theme-control aria-pressed="false" hidden>Dark theme</button>
+  <button class="theme-control" type="button" data-theme-control
+          aria-label="Change theme" title="Change theme" aria-pressed="false" hidden>
+    <svg data-theme-moon viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <path d="M21 13a9 9 0 0 1-10-10 9 9 0 1 0 10 10Z"/>
+    </svg>
+    <svg data-theme-sun viewBox="0 0 24 24" aria-hidden="true" focusable="false" hidden>
+      <circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M19 5l-1.5 1.5m-11 11L5 19"/>
+    </svg>
+  </button>
   <span id="loading-status" role="status"></span>
 </header>
 <main id="content" tabindex="-1">

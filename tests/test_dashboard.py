@@ -93,7 +93,9 @@ def test_dashboard_pages_sort_paginate_and_use_local_assets(tmp_path):
     assert first.text.index("example.rule-045") < first.text.index("example.rule-044")
     assert "example.rule-001" not in first.text
     assert 'aria-sort="descending"' in first.text
-    assert 'data-theme-control aria-pressed="false"' in first.text
+    assert 'data-theme-control' in first.text and 'aria-label="Change theme" title="Change theme"' in first.text
+    assert "data-theme-sun" in first.text and "data-theme-moon" in first.text
+    assert "Dark theme</button>" not in first.text
     assert 'aria-label="Search this report"' in first.text
     assert first.text.count("<h1>") == 1
     assert "'unsafe-inline'" not in first.headers["Content-Security-Policy"]
