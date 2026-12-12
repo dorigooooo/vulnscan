@@ -107,3 +107,11 @@ For TLS assessments, attach a `tls` object to the service. For example, `{"proto
 ## Tests
 
 Install the editable package and test runner with `python -m pip install -r requirements.txt`. Run `py -m pytest` on Windows or `python3 -m pytest` on Linux. Advisory tests mock network requests.
+
+## License
+
+vulnscan is available under the [MIT License](LICENSE).
+
+## Security
+
+Report vulnerabilities privately using the instructions in the [security policy](SECURITY.md).
