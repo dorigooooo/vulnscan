@@ -91,3 +91,14 @@ def test_invalid_triage_input_preserves_existing_file(tmp_path, capsys):
     assert "Invalid triage file" in capsys.readouterr().err
     assert file.read_text(encoding="utf-8") == "broken"
     assert not file.with_suffix(".json.lock").exists()
+
+
+def test_interrupted_assessment_prints_resume_hint(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "inventory.json"
+    path.write_text('{"hosts":[]}', encoding="utf-8")
+    monkeypatch.setattr(cli, "_advisories", Mock(side_effect=KeyboardInterrupt))
+    assert cli.main(["analyze", str(path), "--output", str(tmp_path / "reports")]) == 130
+    error = capsys.readouterr().err
+    assert "resume valid cached NVD pages" in error
+    assert "Traceback" not in error
+    assert not (tmp_path / "reports").exists()

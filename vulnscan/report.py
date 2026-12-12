@@ -470,7 +470,7 @@ def write_reports(
             for pending, destination in ((json_path, paths.json), (csv_path, paths.csv), (html_path, paths.html)):
                 pending.replace(destination)
                 published.append(destination)
-        except OSError:
+        except (OSError, KeyboardInterrupt):
             for destination in published:
                 with suppress(OSError):
                     destination.unlink()

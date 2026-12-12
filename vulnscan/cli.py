@@ -35,6 +35,14 @@ from .vulndb import CveMatch, NvdClient, NvdError, match_product
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Assess an imported inventory and write JSON, CSV, and HTML reports."""
+    try:
+        return _run(argv)
+    except KeyboardInterrupt:
+        print("\nInterrupted. Rerun the same analysis to resume valid cached NVD pages.", file=sys.stderr)
+        return 130
+
+
+def _run(argv: Sequence[str] | None) -> int:
     args_list = list(argv) if argv is not None else sys.argv[1:]
     debug = "--debug" in args_list
     if debug:
