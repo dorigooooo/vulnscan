@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+*.sqlite
+*.db
+.venv/
+.env
+
+# scan data and reports - never commit client data
+*.xml
+*.json
+*.csv
+*.html
+reports/
+scans/
