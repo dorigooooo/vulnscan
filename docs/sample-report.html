@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-  <title>vulnscan assessment report</title>
+  <title>Dec 12, 2026 · 12:00 PM · Synthetic lab · vulnscan</title>
   <style>:root {
   color-scheme: light;
   --bg: #eef2f7; --surface: #fff; --raised: #f4f7fa; --text: #15253a;
@@ -76,6 +76,10 @@ button, input, select { font: inherit; min-height: 2.25rem; border: 1px solid va
 input, select { display: block; width: 100%; color: var(--text); background: var(--surface); }
 button { background: var(--accent); color: var(--accent-fg); cursor: pointer; }
 button[hidden] { display: none; }
+.theme-control { display: inline-grid; place-items: center; width: 2.5rem; height: 2.5rem; margin-inline-start: auto; }
+.theme-control svg { width: 1.15rem; height: 1.15rem; fill: none; stroke: currentColor; stroke-width: 1.8;
+  stroke-linecap: round; stroke-linejoin: round; }
+.theme-control svg[hidden] { display: none; }
 a { color: var(--accent); text-underline-offset: .16em; }
 a, button, tbody tr { transition: background-color 160ms ease; }
 a:hover { background-color: var(--raised); }
@@ -113,8 +117,9 @@ summary { cursor: pointer; margin-block: var(--space-2); }
 <body class="snapshot">
 <header>
   <h1>Vulnerability assessment</h1>
-  <p>2026-12-12T20:00:00+00:00 · Internal exposure</p>
+  <p><span title="vulnscan-2026-12-12-1200.json">Dec 12, 2026 · 12:00 PM · Synthetic lab</span> · Internal exposure</p>
   <p>Inventory <code>synthetic_inventory.json</code></p>
+<p>Scope 192.0.2.0/24, 198.51.100.0/24 · Vantage Synthetic lab</p>
 </header>
 <main>
   <section class="panel" aria-labelledby="executive-summary">

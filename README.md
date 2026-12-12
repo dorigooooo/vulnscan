@@ -82,18 +82,20 @@ Use `--no-advisories` for configuration and TLS checks without NVD or KEV reques
    vulnscan scan.xml --scope 192.0.2.0/24 --exclude 192.0.2.1
    ```
 
-3. Open the `.html` file listed in the terminal summary. The default output directory is `reports/`. The companion JSON preserves the imported evidence and findings, and the CSV contains one row per finding. Use `--json-stdout` to print the full findings and report paths as JSON for a script.
+3. Open the HTML path listed in the terminal summary. Reports show a local date and time with the recorded vantage when available. The default output directory is `reports/`. New JSON, CSV, and HTML exports share a short name such as `vulnscan-2026-12-12-1331`. Additional exports in the same minute use numbered suffixes. Existing report files still open. Use `--json-stdout` to print full findings and report paths as JSON for a script.
 4. Import a later collection from the same vantage point and with the same scope. Use `--vantage "Lab management VLAN"` on both imports to record the collection point. Use `vulnscan compare` for the two latest generated runs or supply the two saved report paths, oldest first.
 
    ```text
    vulnscan --diff old.json new.json
    ```
 
+   Both comparison commands display friendly report labels. Add `--json-stdout` if a script needs the original paths.
+
 ### Sample report
 
 [Open the sample HTML report](docs/sample-report.html). It uses synthetic assets and advisory records, including a simulated KEV match and a finding that needs review.
 
-![Executive summary and host details from the original synthetic report layout](docs/images/sample-report.png)
+![Executive summary and host details from a synthetic report with a friendly local-time label](docs/images/sample-report.png)
 
 Regenerate the HTML from the [synthetic inventory fixture](tests/fixtures/synthetic_inventory.json) with `python -m docs.generate_sample` from the project root. The generator uses local data for both CVE and KEV evidence.
 
@@ -167,7 +169,11 @@ Nmap XML can provide recorded MAC addresses and manufacturer labels. Use `--devi
 
 ## Read-only dashboard
 
-Install the dashboard extra with `python -m pip install '.[dashboard]'`, then run `vulnscan serve --reports-dir reports`. Open the local dashboard to browse assessments, filter and sort findings, inspect host evidence, compare runs, and view triage or run health. Themes follow the OS preference until you choose one. A standalone HTML export follows the OS preference and uses the same bundled stylesheet. [Open the loopback dashboard](http://127.0.0.1:5000/)
+Install the dashboard extra with `python -m pip install '.[dashboard]'`, then run `vulnscan serve --reports-dir reports`. It uses Waitress when installed and otherwise uses Flask's built-in server. The browser opens automatically. Add `--no-browser` to keep startup in the terminal.
+
+**Start here** guides you through your first import when the report folder is empty. The dashboard uses friendly report labels in lists and selectors. Hover over a report label in the list or overview to see its filename. The sun or moon button is labeled **Change theme**. The dashboard follows the OS theme until you pick one, then remembers your choice. Standalone HTML reports follow the OS theme. [Open the loopback dashboard](http://127.0.0.1:5000/)
+
+![Dashboard overview of a synthetic lab assessment with a compact theme control](docs/images/dashboard-overview.png)
 
 The default bind is loopback. `--allow-remote` is required for a non-loopback bind and exposes the dashboard without authentication.
 
@@ -184,7 +190,7 @@ reports_dir = "reports"
 triage_file = "local-triage.json"
 ```
 
-Run `vulnscan analyze scan.xml --metrics` to print rate, error counts, and duration for each stage. The same measurements appear in the saved JSON and in **Run health** in HTML and the dashboard. Use `--debug` to show a traceback when diagnosing a reported error.
+Run `vulnscan analyze scan.xml --metrics` to see rounded rates, durations in milliseconds, and total run time in the terminal. Percentiles appear for stages with multiple samples. The saved JSON, HTML, and dashboard still provide the underlying measurements. Use `--debug` to show a traceback when diagnosing a reported error.
 
 ## Tests
 

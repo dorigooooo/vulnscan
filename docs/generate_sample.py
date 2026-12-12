@@ -9,6 +9,7 @@ from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
 
+from vulnscan.collection import CollectionContext
 from vulnscan.inventory import load_inventory
 from vulnscan.kev import KevCatalog
 from vulnscan.report import ReportFinding, write_reports
@@ -62,6 +63,7 @@ def main() -> None:
         files = write_reports(
             inventory, findings, output_dir=staging, generated_at=_ASSESSED_AT,
             advisory_lookup_enabled=True, kev_catalog=catalog,
+            collection=CollectionContext("192.0.2.0/24, 198.51.100.0/24", "Synthetic lab"),
         )
         copyfile(files.html, report)
     print(report.relative_to(_ROOT))
