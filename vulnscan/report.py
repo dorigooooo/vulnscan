@@ -256,8 +256,10 @@ def _terminal_table(rows: list[_TerminalRow], console_width: int) -> Table:
         product_width = console_width - ip_width - port_width - rule_width - tail_width
         if product_width >= _PRODUCT_WIDTH:
             break
+    else:
+        return _stacked_terminal_table(rows, console_width)
 
-    spare = max(0, product_width - _PRODUCT_WIDTH)
+    spare = product_width - _PRODUCT_WIDTH
     extra_ip = min(spare, longest_ip - ip_width)
     ip_width += extra_ip
     extra_ports = min(spare - extra_ip, max(0, max(len(row.ports) for row in rows) - port_width))
@@ -267,17 +269,6 @@ def _terminal_table(rows: list[_TerminalRow], console_width: int) -> Table:
     table = Table(box=None, expand=True, collapse_padding=True, pad_edge=False)
     table.add_column("IP", width=ip_width, min_width=min_ip_width, no_wrap=True)
     table.add_column("Port", width=port_width, min_width=_PORT_WIDTH, no_wrap=True)
-    if product_width < len("Product"):
-        # Unusually long identifiers may need a detail line on narrow displays.
-        product_width = max(len("Product / finding"), console_width - ip_width - port_width - 2)
-        table.add_column("Product / finding", width=product_width, no_wrap=True)
-        for row, rule in zip(rows, rules):
-            ip, ports = _terminal_address_cells(row, ip_width, port_width)
-            risk = Text.assemble((row.severity, _SEVERITY_STYLES.get(row.severity, "")), " ", row.status)
-            detail = Text.assemble(_terminal_product(row.product, product_width), "\n", _terminal_text(rule), "\n", risk)
-            table.add_row(ip, ports, detail)
-        return table
-
     table.add_column("Product", width=product_width, no_wrap=True)
     table.add_column("Rule / CVE", width=rule_width, no_wrap=True)
     if combined:
@@ -293,15 +284,48 @@ def _terminal_table(rows: list[_TerminalRow], console_width: int) -> Table:
     return table
 
 
+def _stacked_terminal_table(rows: list[_TerminalRow], width: int) -> Table:
+    """Give each finding the full line width when the columns cannot fit."""
+    table = Table.grid(expand=True, padding=0)
+    table.add_column(width=width, no_wrap=True)
+    for index, row in enumerate(rows):
+        ip = _terminal_ip(row.ip, width)
+        ports = row.ports if len(ip) + 2 + len(row.ports) <= width else row.compact_ports
+        endpoint_separator = "  " if len(ip) + 2 + len(ports) <= width else "\n"
+        rule = row.rule if len(row.rule) <= width else row.compact_rule
+        risk_width = len(row.severity) + 1 + len(row.status)
+        rule_separator = "  " if len(rule) + 2 + risk_width <= width else "\n"
+        risk_separator = " " if risk_width <= width else "\n"
+        table.add_row(Text.assemble(
+            _terminal_product(row.product, width), "\n",
+            _terminal_text(ip), endpoint_separator, _terminal_text(ports), "\n",
+            _terminal_text(rule), rule_separator,
+            (row.severity, _SEVERITY_STYLES.get(row.severity, "")), risk_separator, row.status,
+        ))
+        if index + 1 < len(rows):
+            table.add_row()
+    return table
+
+
 def _terminal_address_cells(row: _TerminalRow, ip_width: int, port_width: int) -> tuple[Text, Text]:
-    ip = row.ip if len(row.ip) <= ip_width else f"{row.ip[:ip_width - 7]}...{row.ip[-4:]}"
+    ip = _terminal_ip(row.ip, ip_width)
     ports = row.ports if len(row.ports) <= port_width else row.compact_ports
     return _terminal_text(ip), _terminal_text(ports)
+
+
+def _terminal_ip(value: str, width: int) -> str:
+    if len(value) <= width:
+        return value
+    if width < 8:
+        return _terminal_product(value, width).plain
+    return f"{value[:width - 7]}...{value[-4:]}"
 
 
 def _terminal_product(value: str, width: int) -> Text:
     product = _terminal_text(value)
     if cell_len(product.plain) > width:
+        if width < 4:
+            return Text("." * width)
         return Text(set_cell_size(product.plain, width - 3).rstrip() + "...")
     return product
 

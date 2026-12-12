@@ -105,8 +105,8 @@ def test_terminal_fills_width_and_keeps_rule_ids_on_one_line(tmp_path, monkeypat
     print_summary(files, findings, exposure=Exposure.INTERNAL)
     table = capsys.readouterr().out.split("Top findings\n", 1)[1].split("Reports\n", 1)[0]
     assert max(map(len, table.splitlines())) == Console().width
-    assert any(all(value in line for value in (cve_id, "Confirmed", "255.255.255.255", "tcp/65535"))
-               for line in table.splitlines())
+    assert any(cve_id in line and "Confirmed" in line for line in table.splitlines())
+    assert any("255.255.255.255" in line and "tcp/65535" in line for line in table.splitlines())
     assert any("OS identity" in line and "Review" in line for line in table.splitlines())
     assert os_rule not in table
     assert "Needs review" not in table
@@ -157,8 +157,9 @@ def test_terminal_rolls_up_cves_and_identity_reviews_before_selecting_top_rows(t
     assert "Showing 10" not in summary
 
 
-def test_real_world_grouped_rows_stay_on_one_line_at_70_columns(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("COLUMNS", "70")
+@pytest.mark.parametrize("width", [24, 40, 55, 69, 70, 80, 100, 140])
+def test_real_world_grouped_rows_prioritize_products_across_widths(tmp_path, monkeypatch, capsys, width):
+    monkeypatch.setenv("COLUMNS", str(width))
     monkeypatch.setenv("NO_COLOR", "1")
     files = ReportFiles(*(tmp_path / f"report.{extension}" for extension in ("json", "csv", "html")))
     findings = [
@@ -181,9 +182,14 @@ def test_real_world_grouped_rows_stay_on_one_line_at_70_columns(tmp_path, monkey
     ))
     print_summary(files, findings, exposure=Exposure.INTERNAL)
     table = capsys.readouterr().out.split("Top findings\n", 1)[1].split("Reports\n", 1)[0]
-    header, dnsmasq, hsts, nginx = table.splitlines()
-    assert len(header) == Console().width
-    assert all(value in dnsmasq for value in ("10.0.0.1", "tcp/53", "dnsmasq 2.83", "6 CVEs", "High Confirmed"))
-    assert "http.missing-hsts" in hsts
-    assert all(value in nginx for value in ("10.0.0.244", "tcp/80 +2", "nginx", "Identity review", "Unrated Review"))
+    lines = table.splitlines()
+    assert max(map(len, lines)) == Console().width
+    for value in ("dnsmasq 2.83", "10.0.0.1", "tcp/53", "6 CVEs", "Confirmed", "http.missing-hsts",
+                  "10.0.0.244", "tcp/80 +2", "nginx", "Identity review", "Review"):
+        assert any(value in line for line in lines)
+    if width == 70:
+        _, dnsmasq, hsts, nginx = lines
+        assert all(value in dnsmasq for value in ("10.0.0.1", "tcp/53", "dnsmasq 2.83", "6 CVEs", "High Confirmed"))
+        assert "http.missing-hsts" in hsts
+        assert all(value in nginx for value in ("10.0.0.244", "tcp/80 +2", "nginx", "Identity review", "Unrated Review"))
     assert "advisory.identity-review" not in table
