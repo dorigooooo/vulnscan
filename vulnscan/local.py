@@ -1,0 +1,135 @@
+"""Local CLI shortcuts for preparing and viewing offline assessments."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import sqlite3
+import subprocess  # nosec B404 - runs the installed Nmap version command only.
+import sys
+import traceback
+import webbrowser
+from collections.abc import Sequence
+from pathlib import Path
+from tempfile import TemporaryFile
+from typing import NoReturn
+
+from .kev import cache_status
+from .targets import parse_scope
+
+_REPORT = re.compile(r"vulnscan-\d{8}T\d{12}Z-[a-f0-9]{12}")
+
+
+class Parser(argparse.ArgumentParser):
+    """Help users recover from input errors and opt into diagnostic tracebacks."""
+
+    debug = False
+
+    def error(self, message: str) -> NoReturn:
+        if self.debug and sys.exception() is not None:
+            traceback.print_exc()
+        self.exit(2, f"{self.prog}: {message}\nRun `{self.prog} --help` for options and examples.\n")
+
+
+def welcome() -> None:
+    """Print the simplest entry points to the offline workflow."""
+    print("vulnscan analyzes recorded inventory.\n"
+          "  vulnscan doctor             Check your setup\n"
+          "  vulnscan analyze            Analyze the newest XML in scans/\n"
+          "  vulnscan open               Open the latest HTML report\n"
+          "Run vulnscan --help for more options.")
+
+
+def newest_xml(directory: Path) -> Path:
+    """Return the newest local XML by mtime with a deterministic tie breaker."""
+    files = [path for path in directory.iterdir() if path.suffix.casefold() == ".xml" and path.is_file()]
+    if not files:
+        raise ValueError(f"No XML inventory in {directory}. Run `vulnscan analyze PATH_TO.xml`.")
+    return max(files, key=lambda path: (path.stat().st_mtime_ns, path.name))
+
+
+def saved_reports(directory: Path, extension: str) -> list[Path]:
+    """Find generated reports in reverse assessment timestamp order."""
+    return sorted((
+        path for path in directory.glob(f"*.{extension}") if _REPORT.fullmatch(path.stem) and path.is_file()
+    ), reverse=True)
+
+
+def local_action(command: str, argv: Sequence[str], *, debug: bool = False) -> list[str] | int:
+    """Run an offline shortcut or return arguments for the legacy diff mode."""
+    parser = Parser(prog=f"vulnscan {command}")
+    parser.debug = debug
+    if command == "plan":
+        parser.description = "Validate a range for an offline import."
+        parser.add_argument("range", help="Authorized IP, CIDR, or inclusive dash range")
+        parser.add_argument("--exclude", action="append", default=[])
+        parser.add_argument("--force", action="store_true", help="Allow more than 65,536 addresses")
+    else:
+        parser.add_argument("--reports-dir", default="reports", help="Local directory containing report files")
+    if command == "compare":
+        parser.add_argument("reports", nargs="*", metavar="REPORT_JSON")
+    args = parser.parse_args(argv)
+    try:
+        if command == "doctor":
+            return _doctor(Path(args.reports_dir))
+        if command == "plan":
+            scope = parse_scope([args.range], exclude=args.exclude, force=args.force)
+            print(f"{scope.address_count:,} addresses in scope")
+            print("Included scope:", ", ".join(scope.address_ranges))
+            print('Place authorized inventory in scans/ and run `vulnscan analyze`, '
+                  'or run `vulnscan analyze PATH_TO.xml --scope "RANGE"`.')
+            return 0
+        directory = Path(args.reports_dir)
+        if command == "open":
+            reports = saved_reports(directory, "html")
+            if not reports:
+                parser.error(f"No HTML reports in {directory}. Run `vulnscan analyze` first.")
+            path = reports[0].resolve()
+            if not webbrowser.open(path.as_uri()):
+                parser.error(f"Could not open a browser. Open {path} directly.")
+            print(path)
+            return 0
+        if args.reports:
+            if len(args.reports) != 2:
+                parser.error("Provide two reports. Run `vulnscan compare OLD_JSON NEW_JSON`.")
+            return ["--diff", *args.reports]
+        reports = saved_reports(directory, "json")
+        if len(reports) < 2:
+            parser.error(f"Found fewer than two JSON reports in {directory}. Run `vulnscan analyze` again.")
+        return ["--diff", str(reports[1]), str(reports[0])]
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+
+
+def _doctor(directory: Path) -> int:
+    print(f"Python {sys.version.split()[0]}. Requires Python 3.11 or newer.")
+    binary = shutil.which("nmap")
+    if binary is None:
+        print("Nmap is optional for existing inventories. On Windows, install with `winget install Insecure.Nmap`.")
+    else:
+        try:
+            result = subprocess.run(  # nosec B603 - PATH-resolved executable, fixed argument, no shell.
+                [binary, "--version"], capture_output=True, text=True, check=True, timeout=5,
+            )
+            print(result.stdout.splitlines()[0] if result.stdout else "Nmap is installed.")
+        except (OSError, subprocess.SubprocessError):
+            print("Could not read Nmap's version. Run `nmap --version` to check your installation.")
+    if os.environ.get("NVD_API_KEY", "").strip():
+        print("NVD_API_KEY is set.")
+    else:
+        print('NVD_API_KEY is optional. Set it for this PowerShell session with `$env:NVD_API_KEY = "YOUR_KEY"`.')
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        with TemporaryFile(dir=directory) as stream:
+            stream.write(b"vulnscan doctor")
+        print(f"Reports directory is writable: {directory}")
+    except OSError as exc:
+        print(f"Cannot write to {directory}: {exc}. Try `vulnscan doctor --reports-dir $env:TEMP`.")
+        return 1
+    try:
+        print(f"KEV cache: {cache_status()}. A normal assessment with matched CVEs refreshes it when eligible.")
+    except (OSError, sqlite3.Error):
+        print("KEV cache is unreadable. Check the file permissions under ~/.vulnscan.")
+    return 0

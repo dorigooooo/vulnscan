@@ -107,6 +107,19 @@ def load_kev(cache_path: str | Path | None = None, *, timeout: float = 15.0) -> 
     return catalog
 
 
+def cache_status(cache_path: Path | None = None) -> str:
+    """Read catalog freshness without creating a file or refreshing it."""
+    path = cache_path if cache_path is not None else Path.home() / ".vulnscan" / "kev.sqlite3"
+    if not path.is_file():
+        return "missing"
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        row = db.execute("SELECT fetched_at, payload FROM kev_cache WHERE id = 1").fetchone()
+    catalog = _read_cached(*row) if row is not None else None
+    if catalog is None:
+        return "no usable catalog"
+    return "fresh" if time() - catalog.fetched_at.timestamp() < _REFRESH_SECONDS else "stale"
+
+
 def _stale_or_error(cached: KevCatalog | None, reason: str) -> KevCatalog:
     if cached is None:
         raise KevError(f"{reason} No usable KEV catalog is cached.")

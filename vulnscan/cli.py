@@ -11,6 +11,7 @@ from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from ipaddress import ip_address
+from pathlib import Path
 
 from rich.console import Console
 from rich.progress import Progress
@@ -21,6 +22,7 @@ from .devices import enrich_devices
 from .diff import DiffError, compare_reports
 from .inventory import HostEvidence, Inventory, ServiceEvidence, load_inventory
 from .kev import KevCatalog, KevError, load_kev
+from .local import Parser, local_action, newest_xml, welcome
 from .metrics import RunMetrics
 from .report import ReportFinding, identity_evidence, print_summary, write_reports
 from .services import Exposure, Severity, configuration_findings
@@ -33,14 +35,33 @@ from .vulndb import CveMatch, NvdClient, NvdError, match_product
 def main(argv: Sequence[str] | None = None) -> int:
     """Assess an imported inventory and write JSON, CSV, and HTML reports."""
     args_list = list(argv) if argv is not None else sys.argv[1:]
+    debug = "--debug" in args_list
+    if debug:
+        args_list.remove("--debug")
+    if not args_list:
+        welcome()
+        return 0
     if args_list[:1] == ["serve"]:
         return _serve(args_list[1:])
-    parser = argparse.ArgumentParser(
+    if args_list[0] in {"doctor", "plan", "open", "compare"}:
+        result = local_action(args_list[0], args_list[1:], debug=debug)
+        if isinstance(result, int):
+            return result
+        args_list = result
+    analyze = args_list[:1] == ["analyze"]
+    if analyze:
+        args_list = args_list[1:]
+    parser = Parser(
         prog="vulnscan",
         description="Assess authorized inventory from existing JSON or Nmap XML files. Scope options filter imported hosts.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Examples:
   vulnscan --help
+  vulnscan doctor
+  vulnscan plan 192.0.2.0/24
+  vulnscan analyze
+  vulnscan open
+  vulnscan compare
   vulnscan scan.xml
   vulnscan scan.xml --scope 192.0.2.0/24 --exclude 192.0.2.1
   vulnscan scan.xml --targets-file scope.txt
@@ -55,6 +76,7 @@ def main(argv: Sequence[str] | None = None) -> int:
   vulnscan serve --reports-dir reports
   vulnscan --diff old.json new.json""",
     )
+    parser.debug = debug
     parser.add_argument("inventory", nargs="?", help="Local JSON or Nmap XML inventory file")
     parser.add_argument("--diff", nargs=2, metavar=("OLD_JSON", "NEW_JSON"), help="Compare two saved reports")
     parser.add_argument(
@@ -80,6 +102,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Assessment context (default: internal)",
     )
     parser.add_argument("--output", help="Report directory (default: reports)")
+    parser.add_argument("--scans-dir", default="scans", help="Look here for the newest XML when using analyze")
+    parser.add_argument("--debug", action="store_true", help="Show tracebacks for reported errors")
     parser.add_argument("--devices", help="Merge a local Advanced IP Scanner CSV export")
     parser.add_argument("--vantage", help="Record the collection vantage point for report comparisons")
     parser.add_argument("--triage-file", help="Local JSON triage decisions (default: ~/.vulnscan/triage.json, if present)")
@@ -91,6 +115,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--metrics", action="store_true", help="Print rate, errors, and duration by stage")
     args = parser.parse_args(args_list)
+    if analyze and args.inventory is None and args.diff is None:
+        try:
+            args.inventory = str(newest_xml(Path(args.scans_dir)))
+        except (OSError, ValueError) as exc:
+            parser.error(f"{exc} To specify a file, run `vulnscan analyze PATH_TO.xml`.")
     metrics = RunMetrics()
     if args.diff is not None:
         if args.inventory is not None or any((
