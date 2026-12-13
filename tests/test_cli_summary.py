@@ -6,7 +6,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from vulnscan import cli, report
+from vulnscan import cli
+from vulnscan import report_terminal as report
 from vulnscan.report import ReportFiles, ReportFinding, print_summary
 from vulnscan.services import Exposure, Severity
 
