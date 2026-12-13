@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import platform
 import re
@@ -20,7 +21,9 @@ from pathlib import Path
 from tempfile import TemporaryFile
 from typing import NoReturn
 
+from .diff import DiffError, compare_reports
 from .kev import cache_status
+from .metrics import RunMetrics
 from .report_names import report_label, saved_report_order
 from .settings import load_settings
 from .targets import parse_scope
@@ -35,16 +38,8 @@ class Parser(argparse.ArgumentParser):
     def error(self, message: str) -> NoReturn:
         if self.debug and sys.exception() is not None:
             traceback.print_exc()
-        self.exit(2, f"{self.prog}: {message}\nRun `{self.prog} --help` for options and examples.\n")
-
-
-def welcome() -> None:
-    """Print the simplest entry points to the offline workflow."""
-    print("vulnscan analyzes recorded inventory.\n"
-          "  vulnscan doctor             Check your setup\n"
-          "  vulnscan analyze            Analyze the newest XML in scans/\n"
-          "  vulnscan open               Open the latest HTML report\n"
-          "Run vulnscan --help for more options.")
+        help_flag = "--help-all" if self.prog == "vulnscan" else "--help"
+        self.exit(2, f"{self.prog}: {message}\nRun `{self.prog} {help_flag}` for options and examples.\n")
 
 
 def newest_xml(directory: Path) -> Path:
@@ -78,8 +73,7 @@ def _opened_label(path: Path) -> str:
     return "".join(char for char in label if char.isprintable())
 
 
-def local_action(command: str, argv: Sequence[str], *, debug: bool = False) -> list[str] | int:
-    """Run an offline shortcut or return arguments for the legacy diff mode."""
+def command_parser(command: str, *, debug: bool = False) -> Parser:
     parser = Parser(prog=f"vulnscan {command}")
     parser.debug = debug
     parser.add_argument("--config", help="Read local defaults from this TOML file")
@@ -104,48 +98,94 @@ def local_action(command: str, argv: Sequence[str], *, debug: bool = False) -> l
         parser.add_argument("reports", nargs="*", metavar="REPORT_JSON")
         parser.add_argument("--metrics", action="store_true", help="Print comparison timing to stderr")
         parser.add_argument("--json-stdout", action="store_true", help="Include full report paths for scripts")
+    return parser
+
+
+def doctor(argv: Sequence[str], *, debug: bool = False) -> int:
+    parser = command_parser("doctor", debug=debug)
+    args = parser.parse_args(argv)
+    try:
+        return _doctor(Path(args.reports_dir or load_settings(args.config).reports_dir))
+    except ValueError as exc:
+        parser.error(str(exc))
+
+
+def triage(argv: Sequence[str], *, debug: bool = False) -> int:
+    parser = command_parser("triage", debug=debug)
+    args = parser.parse_args(argv)
+    try:
+        defaults = load_settings(args.config)
+        path = record_decision(args.triage_file or defaults.triage_file, args.finding_key,
+                               args.status, args.reason, args.owner, args.days)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    print(f"Recorded {args.status.replace('_', ' ')} in {path}")
+    return 0
+
+
+def compare(argv: Sequence[str], *, debug: bool = False) -> int:
+    parser = command_parser("compare", debug=debug)
+    args = parser.parse_args(argv)
+    pair = args.reports
+    if not pair:
+        try:
+            directory = Path(args.reports_dir or load_settings(args.config).reports_dir)
+            saved = saved_reports(directory, "json")
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        if len(saved) < 2:
+            parser.error(f"Found fewer than two JSON reports in {directory}. Run `vulnscan scan.xml` again.")
+        pair = [str(saved[1]), str(saved[0])]
+    if len(pair) != 2:
+        parser.error("Provide two reports. Run `vulnscan compare OLD_JSON NEW_JSON`.")
+    return print_diff(parser, pair, metrics=args.metrics, json_stdout=args.json_stdout)
+
+
+def print_diff(parser: Parser, pair: Sequence[str], *, metrics: bool, json_stdout: bool) -> int:
+    run = RunMetrics()
+    try:
+        with run.measure("diff", 2):
+            changes = compare_reports(pair[0], pair[1], friendly=not json_stdout)
+    except DiffError as exc:
+        parser.error(str(exc))
+    print(json.dumps(changes, indent=2))
+    if metrics:
+        run.print(stderr=True)
+    return 0
+
+
+def legacy_open(argv: Sequence[str], *, debug: bool = False) -> int:
+    parser = command_parser("open", debug=debug)
+    args = parser.parse_args(argv)
+    try:
+        directory = Path(args.reports_dir or load_settings(args.config).reports_dir)
+        reports = saved_reports(directory, "html")
+        if not reports:
+            parser.error(f"No HTML reports in {directory}. Run `vulnscan scan.xml` first.")
+        path = reports[0].resolve()
+        if not webbrowser.open(path.as_uri()):
+            parser.error(f"Could not open a browser. Open {path} directly.")
+        print(f"Opened {_opened_label(path)}")
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    return 0
+
+
+def legacy_plan(argv: Sequence[str], *, debug: bool = False) -> int:
+    parser = command_parser("plan", debug=debug)
     args = parser.parse_args(argv)
     try:
         settings = load_settings(args.config)
-        if command == "triage":
-            path = record_decision(args.triage_file or settings.triage_file, args.finding_key,
-                                   args.status, args.reason, args.owner, args.days)
-            print(f"Recorded {args.status.replace('_', ' ')} in {path}")
-            return 0
-        if command == "doctor":
-            return _doctor(Path(args.reports_dir or settings.reports_dir))
-        if command == "plan":
-            scope = parse_scope([args.range], exclude=args.exclude or settings.exclude, force=args.force)
-            print(f"{scope.address_count:,} addresses in scope")
-            print("Included scope:", ", ".join(scope.address_ranges))
-            print(f"Place the XML export from your authorized collector in {settings.scans_dir}/.")
-            analyzed = " ".join(f'--scope "{interval}"' for interval in scope.address_ranges)
-            print(f'Analyze the newest XML: vulnscan analyze {analyzed}{" --force" if args.force else ""} --no-advisories')
-            print(f"Default report folder: {settings.reports_dir}")
-            return 0
-        directory = Path(args.reports_dir or settings.reports_dir)
-        if command == "open":
-            reports = saved_reports(directory, "html")
-            if not reports:
-                parser.error(f"No HTML reports in {directory}. Run `vulnscan analyze` first.")
-            path = reports[0].resolve()
-            if not webbrowser.open(path.as_uri()):
-                parser.error(f"Could not open a browser. Open {path} directly.")
-            print(f"Opened {_opened_label(path)}")
-            return 0
-        if args.reports:
-            if len(args.reports) != 2:
-                parser.error("Provide two reports. Run `vulnscan compare OLD_JSON NEW_JSON`.")
-            pair = args.reports
-        else:
-            saved = saved_reports(directory, "json")
-            if len(saved) < 2:
-                parser.error(f"Found fewer than two JSON reports in {directory}. Run `vulnscan analyze` again.")
-            pair = [str(saved[1]), str(saved[0])]
-        return ["--diff", *pair, *(["--metrics"] if args.metrics else []),
-                *(["--json-stdout"] if args.json_stdout else [])]
+        scope = parse_scope([args.range], exclude=args.exclude or settings.exclude, force=args.force)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
+    print(f"{scope.address_count:,} addresses in scope")
+    print("Included scope:", ", ".join(scope.address_ranges))
+    print(f"Place the XML export from your authorized collector in {settings.scans_dir}/.")
+    analyzed = " ".join(f'--scope "{interval}"' for interval in scope.address_ranges)
+    print(f'Analyze the newest XML: vulnscan analyze {analyzed}{" --force" if args.force else ""} --no-advisories')
+    print(f"Default report folder: {settings.reports_dir}")
+    return 0
 
 
 def _doctor(directory: Path) -> int:

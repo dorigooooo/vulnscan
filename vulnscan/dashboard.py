@@ -13,7 +13,7 @@ from importlib import import_module
 from ipaddress import IPv4Address, IPv6Address, ip_address
 from pathlib import Path
 from threading import Thread
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from flask import Flask, Response, abort, redirect, render_template, request, url_for
 from jinja2 import DictLoader
@@ -33,12 +33,13 @@ _ASSETS = {"theme.css": "text/css", "dashboard.js": "text/javascript", "favicon.
 _PAGE_SIZE = 40
 
 
-def run_dashboard(app: Flask, address: IPv4Address | IPv6Address, port: int, *, open_browser: bool) -> None:
+def run_dashboard(
+    app: Flask, address: IPv4Address | IPv6Address, port: int, *, open_browser: bool, report_name: str | None = None,
+) -> None:
     """Start the selected WSGI server and optionally open its bound URL."""
     host = str(address)
     browser_host = ("127.0.0.1" if address.version == 4 else "::1") if address.is_unspecified else host
     authority = f"[{browser_host}]" if address.version == 6 else browser_host
-    url = f"http://{authority}:{port}/"
     if address.is_loopback:
         app.config["TRUSTED_HOSTS"] = [*app.config["TRUSTED_HOSTS"], authority]
     try:
@@ -46,13 +47,20 @@ def run_dashboard(app: Flask, address: IPv4Address | IPv6Address, port: int, *, 
     except ModuleNotFoundError as exc:
         if exc.name != "waitress":
             raise
-        server = make_server(host, port, app, threaded=True)
+        try:
+            server = make_server(host, port, app, threaded=True)
+        except SystemExit as exc:
+            raise OSError("The local dashboard could not bind its listening socket") from exc
         run, close = server.serve_forever, server.server_close
+        bound_port = port or server.server_port
     else:
         listener = waitress.create_server(app, host=host, port=port)
         run, close = listener.run, listener.close
+        bound_port = port or int(listener.effective_port)
 
     try:
+        location = f"reports/{quote(report_name, safe='')}" if report_name else ""
+        url = f"http://{authority}:{bound_port}/{location}"
         print(f"Dashboard listening at {url}", flush=True)
         if open_browser:
             Thread(target=_open_browser, args=(url,), daemon=True).start()

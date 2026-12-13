@@ -5,14 +5,16 @@ from unittest.mock import Mock
 
 import pytest
 
-from vulnscan import cli, local
+from vulnscan import analysis, cli, local
 
 
 def test_welcome_offline_plan_and_doctor(tmp_path, capsys, monkeypatch):
     assert cli.main([]) == 0
-    assert "vulnscan analyze" in capsys.readouterr().out
+    assert "vulnscan scan.xml" in capsys.readouterr().out
     assert cli.main(["plan", "192.0.2.0/29", "--exclude", "192.0.2.0/30"]) == 0
-    plan = capsys.readouterr().out
+    captured = capsys.readouterr()
+    plan = captured.out
+    assert "is deprecated" in captured.err
     assert "4 addresses in scope" in plan
     assert 'vulnscan analyze --scope "192.0.2.4-192.0.2.7" --no-advisories' in plan
     monkeypatch.setattr(local.shutil, "which", Mock(return_value=None))
@@ -87,7 +89,7 @@ def test_debug_turns_on_explicit_error_traceback(tmp_path, capsys):
             cli.main(["analyze", "--scans-dir", str(tmp_path / "missing"), *options])
         error = capsys.readouterr().err
         assert ("Traceback" in error) is traceback
-        assert "vulnscan analyze PATH_TO.xml" in error
+        assert "vulnscan PATH_TO.xml" in error
 
 
 def test_toml_defaults_and_triage_commands_preserve_saved_evidence(tmp_path, monkeypatch, capsys):
@@ -130,7 +132,7 @@ def test_invalid_triage_input_preserves_existing_file(tmp_path, capsys):
 def test_interrupted_assessment_prints_resume_hint(tmp_path, monkeypatch, capsys):
     path = tmp_path / "inventory.json"
     path.write_text('{"hosts":[]}', encoding="utf-8")
-    monkeypatch.setattr(cli, "_advisories", Mock(side_effect=KeyboardInterrupt))
+    monkeypatch.setattr(analysis, "assess_advisories", Mock(side_effect=KeyboardInterrupt))
     assert cli.main(["analyze", str(path), "--output", str(tmp_path / "reports")]) == 130
     error = capsys.readouterr().err
     assert "resume valid cached NVD pages" in error

@@ -109,7 +109,7 @@ PAGE = """<!doctype html>
   <h1>Start here</h1>
   <ol>
     <li><h2>Collect an Nmap XML export</h2><p>Use Nmap separately on systems you own or have written permission to assess. Save the XML export as <code>scan.xml</code>.</p></li>
-    <li><h2>Import with vulnscan</h2><p>From the project folder, run <code>vulnscan analyze scan.xml</code>. The default report folder is <code>reports</code>.</p></li>
+    <li><h2>Open the assessment</h2><p>Run <code>vulnscan scan.xml</code> from the folder containing the export. Vulnscan writes the report files and opens the results.</p></li>
     <li><h2>View the results</h2><p>Open <a href="{{ url_for('index') }}">saved reports</a> after the assessment completes, or open the HTML path printed in your terminal.</p></li>
   </ol>
 {% elif page == 'index' %}
@@ -118,7 +118,7 @@ PAGE = """<!doctype html>
   {% for item in report_rows %}<tr data-row><td><a href="{{ url_for('overview', name=item.name) }}" title="{{ item.name }}">{{ item.label }}</a></td>
     <td>{{ item.collection.scope if item.collection and item.collection.scope else item.exposure }}</td><td>{{ item.summary.host_count }}</td>
     <td>{% if item.summary.by_severity is mapping %}{% for label, count in item.summary.by_severity.items() %}{% if count is mapping %}{{ label }} {{ count.confirmed|default(0) + count.review|default(0) }}{% if not loop.last %} · {% endif %}{% endif %}{% endfor %}{% endif %}</td></tr>{% endfor %}
-  </tbody></table></section>{{ pagination() }}{% else %}<p>No readable reports. Run <code>vulnscan analyze PATH_TO.xml</code> to generate one.</p>{% endif %}
+  </tbody></table></section>{{ pagination() }}{% else %}<p>No readable reports. Run <code>vulnscan scan.xml</code> to generate one.</p>{% endif %}
 {% elif page == 'health' %}
   <h1>Assessment diagnostics</h1>
   {% include 'health.html' %}

@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from vulnscan import cli
+from vulnscan import analysis, cli
 from vulnscan.diff import DiffError, compare_reports
 from vulnscan.inventory import HostEvidence, Inventory, ServiceEvidence
 from vulnscan.report import ReportFinding, write_reports
@@ -143,8 +143,8 @@ def test_diff_cli_is_offline_and_handles_invalid_arguments(tmp_path, monkeypatch
     old = report_path(tmp_path, OLD_DATE, [HostEvidence(ASSET, services=(ServiceEvidence(25, "closed"),))])
     new = report_path(tmp_path, NEW_DATE, [HostEvidence(ASSET, services=(ServiceEvidence(25, "open"),))])
     blocked = Mock(side_effect=AssertionError("Diff must only use the saved reports"))
-    for name in ("_advisories", "load_inventory", "write_reports"):
-        monkeypatch.setattr(cli, name, blocked)
+    for name in ("assess_advisories", "load_inventory", "write_reports"):
+        monkeypatch.setattr(analysis, name, blocked)
     assert cli.main(["--diff", str(old), str(new)]) == 0
     assert json.loads(capsys.readouterr().out)["new_ports"][0]["port"] == 25
     with pytest.raises(SystemExit) as error:

@@ -119,7 +119,7 @@ def test_start_here_is_the_empty_home_page(tmp_path):
     client = create_app(tmp_path).test_client()
     empty = client.get("/")
     assert "Start here" in empty.text
-    assert "Collect an Nmap XML export" in empty.text and "vulnscan analyze scan.xml" in empty.text
+    assert "Collect an Nmap XML export" in empty.text and "vulnscan scan.xml" in empty.text
     assert "View the results" in empty.text
     _assessment(tmp_path, 1)
     assert "<h1>Saved reports</h1>" in client.get("/").text

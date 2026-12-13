@@ -68,15 +68,19 @@ def test_invalid_scope_values_are_usage_errors(inventory_path, option, capsys):
     assert "Invalid IP address" in capsys.readouterr().err
 
 
-def test_help_examples_cover_every_option(capsys):
-    with pytest.raises(SystemExit) as error:
-        cli.main(["--help"])
-    assert error.value.code == 0
+def test_quick_help_lists_five_commands_and_keeps_advanced_options_separate(capsys):
+    assert cli.main(["--help"]) == 0
+    quick = capsys.readouterr().out
+    assert len([line for line in quick.splitlines() if line.startswith("  vulnscan ")]) == 5
+    assert not any(flag in quick for flag in ("--metrics", "--wan-interfaces", "--force"))
+    assert not any(command in quick for command in ("  vulnscan plan ", "  vulnscan open ", "  vulnscan analyze "))
+    assert cli.main(["--help-all"]) == 0
     text = capsys.readouterr().out
     options, examples = text.split("Examples:", 1)
     for option in ("--help", "--diff", "--scope", "--targets-file", "--exclude", "--force",
                    "--exposure", "--output", "--no-advisories", "--json-stdout"):
         assert option in options and option in examples
+    assert "--wan-interfaces" in options and "--allow-remote" in text
 
 
 def test_documented_xml_to_report_and_diff_workflow(tmp_path, capsys):

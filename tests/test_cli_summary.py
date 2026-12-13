@@ -21,7 +21,7 @@ def test_default_summary_is_compact_and_json_stdout_keeps_every_finding(tmp_path
         ]}
         for number in range(101, 113)
     ]}), encoding="utf-8")
-    args = [str(inventory), "--output", str(tmp_path / "reports"), "--no-advisories"]
+    args = [str(inventory), "--output", str(tmp_path / "reports"), "--no-advisories", "--no-browser"]
     assert cli.main(args) == 0
     summary = capsys.readouterr().out
     assert "Assessment summary (internal exposure)" in summary

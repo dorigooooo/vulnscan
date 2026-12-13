@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 from unittest.mock import patch
 
-from vulnscan import advisories, cli
+from vulnscan import advisories, analysis
 from vulnscan.dashboard import create_app
 from vulnscan.devices import enrich_devices
 from vulnscan.diff import compare_reports
@@ -73,7 +73,7 @@ def main() -> None:
             inventory = enrich_devices(inventory, None)
             duration["devices"].append(perf_counter() - start)
             start = perf_counter()
-            inventory, _ = cli._filter_inventory(inventory, ["198.18.0.0/15"], None, [], True)
+            inventory, _ = analysis._filter_inventory(inventory, ["198.18.0.0/15"], None, [], True)
             duration["scope"].append(perf_counter() - start)
             start = perf_counter()
             findings = [ReportFinding.from_configuration(item)
