@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from time import perf_counter
 from unittest.mock import patch
 
-from vulnscan import cli
+from vulnscan import advisories, cli
 from vulnscan.dashboard import create_app
 from vulnscan.devices import enrich_devices
 from vulnscan.diff import compare_reports
@@ -85,13 +85,13 @@ def main() -> None:
             duration["tls"].append(perf_counter() - start)
             start = perf_counter()
             warnings: list[str] = []
-            with patch.object(cli, "NvdClient", return_value=NvdClient(root / "nvd.sqlite3")), patch.object(
+            with patch.object(advisories, "NvdClient", return_value=NvdClient(root / "nvd.sqlite3")), patch.object(
                 NvdClient, "_get_page", return_value={"startIndex": 0, "totalResults": 0, "vulnerabilities": []}
-            ), patch.object(cli, "load_kev", side_effect=AssertionError("Unexpected KEV request")):
-                advisories, catalog, coverage = cli._advisories(inventory, Exposure.INTERNAL, warnings, enabled=True)
+            ), patch.object(advisories, "load_kev", side_effect=AssertionError("Unexpected KEV request")):
+                matches, catalog, coverage = advisories.assess_advisories(inventory, Exposure.INTERNAL, warnings, enabled=True)
             duration["advisories"].append(perf_counter() - start)
             errors["advisories"].update(item.status for item in coverage if item.status in {"failed", "skipped"})
-            findings.extend(advisories)
+            findings.extend(matches)
             start = perf_counter()
             files = write_reports(inventory, findings, output_dir=root, advisory_coverage=coverage, kev_catalog=catalog)
             duration["reports"].append(perf_counter() - start)

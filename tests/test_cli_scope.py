@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from vulnscan import cli
+from vulnscan import advisories, cli
 
 
 @pytest.fixture
@@ -32,7 +32,7 @@ def test_scope_combines_inline_and_file_targets_before_exclusions(tmp_path, inve
     target_file = tmp_path / "targets.txt"
     target_file.write_text("# Additional scope\n192.0.2.12\n2001:db8::1\n", encoding="utf-8")
     blocked = Mock(side_effect=AssertionError("Excluded or out-of-scope CPE must not be queried"))
-    monkeypatch.setattr(cli, "NvdClient", blocked)
+    monkeypatch.setattr(advisories, "NvdClient", blocked)
     assert cli.main([
         str(inventory_path), "--scope", "192.0.2.0/28", "--scope", "198.51.100.10",
         "--targets-file", str(target_file), "--exclude", "192.0.2.1", "--exclude", "192.0.2.11-192.0.2.12",

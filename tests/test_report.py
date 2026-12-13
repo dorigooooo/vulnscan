@@ -10,7 +10,7 @@ from urllib.error import URLError
 
 import pytest
 
-from vulnscan import cli, kev, vulndb
+from vulnscan import advisories, cli, kev, vulndb
 from vulnscan.inventory import HostEvidence, Inventory, load_inventory
 from vulnscan.report import ReportFinding, write_reports
 from vulnscan.services import Severity
@@ -153,12 +153,12 @@ def test_cli_runs_local_nvd_and_kev_checks_with_mocked_network(tmp_path, monkeyp
     }}]}
     nvd_open = Mock(side_effect=[BytesIO(json.dumps(nvd_result).encode())])
     monkeypatch.setattr(vulndb, "build_opener", lambda _handler: Mock(open=nvd_open))
-    monkeypatch.setattr(cli, "NvdClient", lambda: vulndb.NvdClient(tmp_path / "nvd.sqlite3"))
+    monkeypatch.setattr(advisories, "NvdClient", lambda: vulndb.NvdClient(tmp_path / "nvd.sqlite3"))
     kev_result = {"catalogVersion": "2099.01.01", "dateReleased": "2099-01-01T12:00:00Z", "count": 1,
                   "vulnerabilities": [{"cveID": TEST_CVE}]}
     cisa_open = Mock(side_effect=[BytesIO(json.dumps(kev_result).encode())] if kev_online else [URLError("offline")])
     monkeypatch.setattr(kev, "open_catalog", cisa_open)
-    monkeypatch.setattr(cli, "load_kev", lambda: kev.load_kev(tmp_path / "kev.sqlite3"))
+    monkeypatch.setattr(advisories, "load_kev", lambda: kev.load_kev(tmp_path / "kev.sqlite3"))
 
     assert cli.main([str(inventory), "--exposure", "external", "--json-stdout"]) == 0
     out = capsys.readouterr()
@@ -168,10 +168,10 @@ def test_cli_runs_local_nvd_and_kev_checks_with_mocked_network(tmp_path, monkeyp
     assert {item["rule_id"] for item in report["findings"]} == {
         "service.telnet", "tls.protocol.tls10", TEST_CVE, "advisory.identity-review",
     }
-    advisories = [item for item in report["findings"] if item["rule_id"] == TEST_CVE]
-    assert {item["status"] for item in advisories} == {"Confirmed match", "Needs review"}
-    assert all(item["cvss_score"] == 7.5 for item in advisories)
-    assert {item["severity"] for item in advisories} == {"Critical" if kev_online else "High"}
+    matches = [item for item in report["findings"] if item["rule_id"] == TEST_CVE]
+    assert {item["status"] for item in matches} == {"Confirmed match", "Needs review"}
+    assert all(item["cvss_score"] == 7.5 for item in matches)
+    assert {item["severity"] for item in matches} == {"Critical" if kev_online else "High"}
     assert report["summary"]["kev_count"] == (2 if kev_online else 0)
     if not kev_online:
         assert "KEV cross-check unavailable" in out.err
@@ -186,8 +186,8 @@ def test_cli_configuration_only_mode_skips_advisory_sources(tmp_path, monkeypatc
         {"port": 443, "state": "open", "cpes": [CPE], "tls": {"self_signed": True}},
     ]}]}), encoding="utf-8")
     blocked = Mock(side_effect=AssertionError("No advisory lookup expected"))
-    monkeypatch.setattr(cli, "NvdClient", blocked)
-    monkeypatch.setattr(cli, "load_kev", blocked)
+    monkeypatch.setattr(advisories, "NvdClient", blocked)
+    monkeypatch.setattr(advisories, "load_kev", blocked)
     output = tmp_path / "separate-output"
     assert cli.main([str(inventory), "--no-advisories", "--output", str(output), "--json-stdout"]) == 0
     result = json.loads(capsys.readouterr().out)

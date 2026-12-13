@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from vulnscan import cli
+from vulnscan import advisories, cli
 from vulnscan import report_terminal as report
 from vulnscan.report import ReportFiles, ReportFinding, print_summary
 from vulnscan.services import Exposure, Severity
@@ -66,7 +66,7 @@ def test_os_cpes_are_one_host_wide_info_review_per_host(tmp_path, monkeypatch, c
     inventory = tmp_path / "inventory.xml"
     inventory.write_text(f"<nmaprun>{''.join(xml_hosts)}</nmaprun>", encoding="utf-8")
     blocked = Mock(side_effect=AssertionError("OS-only and unversioned CPEs must not call NVD"))
-    monkeypatch.setattr(cli, "NvdClient", blocked)
+    monkeypatch.setattr(advisories, "NvdClient", blocked)
     assert cli.main([str(inventory), "--output", str(tmp_path / "reports"), "--json-stdout"]) == 0
     result = json.loads(capsys.readouterr().out)
     os_findings = [item for item in result["findings"] if item["rule_id"] == "advisory.os-identity-review"]

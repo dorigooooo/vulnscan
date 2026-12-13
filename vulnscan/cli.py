@@ -4,36 +4,29 @@ from __future__ import annotations
 
 import argparse
 import json
-import sqlite3
 import sys
-from collections import defaultdict
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from ipaddress import ip_address
 from pathlib import Path
 
-from rich.console import Console
-from rich.progress import Progress
-
+from .advisories import assess_advisories as _advisories
 from .collection import CollectionContext
-from .coverage import AdvisoryCoverage
 from .devices import enrich_devices
 from .diff import DiffError, compare_reports
 from .fortigate import load_fortigate
 from .fortigate_policy import FortiGatePolicy
 from .fortigate_risk import apply_firewall
-from .inventory import HostEvidence, Inventory, ServiceEvidence, load_inventory
-from .kev import KevCatalog, KevError, load_kev
+from .inventory import Inventory, load_inventory
 from .local import Parser, local_action, newest_xml, welcome
 from .metrics import RunMetrics
-from .report import ReportFinding, identity_evidence, print_summary, write_reports
-from .services import Exposure, Severity, configuration_findings
+from .report import ReportFinding, print_summary, write_reports
+from .services import Exposure, configuration_findings
 from .settings import load_settings
-from .targets import Address, parse_scope
+from .targets import parse_scope
 from .tls_check import tls_findings
 from .triage import load_triage
-from .vulndb import CveMatch, NvdClient, NvdError, match_product
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -325,133 +318,6 @@ def _filter_inventory(
             "All imported hosts excluding " + ", ".join(excluded.address_ranges)
         )
     return inventory, "All imported hosts"
-
-
-def _inventory_services(inventory: Inventory) -> Iterator[tuple[HostEvidence, ServiceEvidence]]:
-    for host in inventory.hosts:
-        for service in host.services:
-            yield host, service
-
-
-def _advisories(
-    inventory: Inventory, exposure: Exposure, warnings: list[str], *, enabled: bool,
-    metrics: RunMetrics | None = None, progress: bool = False,
-) -> tuple[list[ReportFinding], KevCatalog | None, list[AdvisoryCoverage]]:
-    findings: list[ReportFinding] = []
-    matches: list[tuple[HostEvidence, ServiceEvidence, CveMatch]] = []
-    os_services: dict[Address, list[ServiceEvidence]] = defaultdict(list)
-    failed_cpes: dict[str, str] = {}
-    coverage: list[AdvisoryCoverage] = []
-    client: NvdClient | None = None
-    unavailable_reason = None
-    metrics = metrics if metrics is not None else RunMetrics()
-    endpoints = metrics.track("NVD", _inventory_services(inventory))
-    tasks = Progress(console=Console(stderr=True), disable=not progress)
-    for host, service in tasks.track(endpoints, description="Checking NVD evidence", total=sum(
-        len(host.services) for host in inventory.hosts
-    )):
-        endpoint = str(host.ip), service.protocol, service.port
-        if not enabled or service.state != "open" or not (service.product or service.version or service.cpes):
-            reason = "Advisory lookups disabled" if not enabled else (
-                "Port was not recorded open" if service.state != "open" else "No versioned application identity recorded"
-            )
-            coverage.append(AdvisoryCoverage(*endpoint, "skipped", reason))
-            continue
-        product = match_product(service)
-        cpe_name = product.cpe_name
-        if cpe_name is None:
-            coverage.append(AdvisoryCoverage(*endpoint, "skipped", product.review_reason or "Application identity is uncertain"))
-            if service.cpes and all(cpe.casefold().startswith(("cpe:/o:", "cpe:2.3:o:")) for cpe in service.cpes):
-                os_services[host.ip].append(service)
-            else:
-                findings.append(_identity_review(host, service, exposure, product.review_reason))
-            continue
-        failure = unavailable_reason or failed_cpes.get(cpe_name)
-        if failure:
-            coverage.append(AdvisoryCoverage(*endpoint, "failed", failure))
-            continue
-        if client is None:
-            try:
-                client = NvdClient()
-            except (OSError, sqlite3.Error) as exc:
-                unavailable_reason = f"NVD lookups are unavailable: {exc}"
-                warnings.append(unavailable_reason)
-                coverage.append(AdvisoryCoverage(*endpoint, "failed", unavailable_reason))
-                continue
-        try:
-            result = client.lookup(service)
-        except (NvdError, OSError, sqlite3.Error) as exc:
-            failure = f"NVD lookup incomplete for {cpe_name}: {exc}"
-            failed_cpes[cpe_name] = failure
-            warnings.append(failure)
-            coverage.append(AdvisoryCoverage(*endpoint, "failed", failure))
-            continue
-        if result.advisories:
-            coverage.append(AdvisoryCoverage(*endpoint, "matched", f"NVD returned {len(result.advisories)} advisories"))
-        else:
-            coverage.append(AdvisoryCoverage(*endpoint, "no_matches", "NVD lookup completed with no advisories"))
-        if not result.advisories and product.review_reason:
-            findings.append(_identity_review(host, service, exposure, product.review_reason))
-        matches.extend((host, service, advisory) for advisory in result.advisories)
-
-    findings.extend(_os_identity_review(ip, services, exposure) for ip, services in os_services.items())
-    for item in coverage:
-        if item.status in {"skipped", "failed"}:
-            metrics.stages["NVD"].errors[item.status] += 1
-    catalog = None
-    with metrics.measure("KEV", len(matches)) as stage:
-        if matches:
-            try:
-                catalog = load_kev()
-            except (KevError, OSError, sqlite3.Error) as exc:
-                stage.errors[type(exc).__name__] += 1
-                warnings.append(f"KEV cross-check unavailable: {exc}")
-            if catalog is not None and catalog.warning:
-                stage.errors["catalog warning"] += 1
-                warnings.append(catalog.warning)
-        for host, service, advisory in matches:
-            if catalog is not None:
-                advisory = catalog.annotate(advisory)
-            findings.append(ReportFinding.from_advisory(host, service, advisory, exposure))
-    return findings, catalog, coverage
-
-
-def _identity_review(
-    host: HostEvidence, service: ServiceEvidence, exposure: Exposure, reason: str | None
-) -> ReportFinding:
-    return ReportFinding(
-        ip=host.ip,
-        port=service.port,
-        protocol=service.protocol,
-        rule_id="advisory.identity-review",
-        title="Service identity needs review",
-        severity=None,
-        evidence=identity_evidence(service, exposure),
-        remediation="Verify the installed product, version, and package build against authoritative inventory.",
-        review_reason=reason or "The imported service could not be resolved to an exact CPE.",
-        product=service.product,
-        version=service.version,
-    )
-
-
-def _os_identity_review(ip: Address, services: Sequence[ServiceEvidence], exposure: Exposure) -> ReportFinding:
-    endpoints = sorted({(service.protocol, service.port) for service in services})
-    cpes = sorted({cpe for service in services for cpe in service.cpes})
-    return ReportFinding(
-        ip=ip,
-        port=None,
-        protocol=None,
-        rule_id="advisory.os-identity-review",
-        title="Operating system identity needs review",
-        severity=Severity.INFO,
-        evidence=(
-            f"Assessment exposure: {exposure.value}",
-            "Observed endpoints: " + ", ".join(f"{protocol}/{port}" for protocol, port in endpoints),
-            *(f"Imported OS CPE: {cpe}" for cpe in cpes),
-        ),
-        remediation="Verify the operating system, build, and patch level against authoritative host inventory.",
-        review_reason="The imported CPE identifies the host operating system. The application build remains unverified.",
-    )
 
 
 if __name__ == "__main__":

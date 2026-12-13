@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 from unittest.mock import Mock
 
-from vulnscan import cli
+from vulnscan import advisories, cli
 from vulnscan.vulndb import AdvisoryLookup, NvdError, match_product
 
 
@@ -21,7 +21,7 @@ def test_report_separates_empty_success_from_missing_identity_and_failed_lookup(
         return AdvisoryLookup(match_product(service))
 
     query = Mock(side_effect=lookup)
-    monkeypatch.setattr(cli, "NvdClient", lambda: Mock(lookup=query))
+    monkeypatch.setattr(advisories, "NvdClient", lambda: Mock(lookup=query))
     assert cli.main([str(inventory), "--output", str(tmp_path), "--json-stdout"]) == 0
     published = json.loads(capsys.readouterr().out)["reports"]
     report = json.loads(Path(published["json"]).read_text(encoding="utf-8"))
