@@ -278,4 +278,3 @@ def _filter_inventory(
             "All imported hosts excluding " + ", ".join(excluded.address_ranges)
         )
     return inventory, "All imported hosts"
-
