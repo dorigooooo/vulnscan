@@ -26,7 +26,7 @@ Use Python 3.11 or newer.
 
 The command writes reports to `reports/` and opens that assessment in the local dashboard. If the dashboard cannot start, it opens the saved HTML instead. Leave the terminal running while you browse. Press Ctrl+C to stop the dashboard after reviewing the results.
 
-Use `python3 -m pip install .` on macOS or Linux. On Windows, `py -m vulnscan.cli scan.xml` works from the source checkout if the command is missing from PATH. See [Troubleshooting](docs/TROUBLESHOOTING.md) for setup and data questions.
+Use `python3 -m pip install .` on macOS or Linux. On Windows, `py -m vulnscan scan.xml` works from the source checkout if the command is missing from PATH. See [Troubleshooting](docs/TROUBLESHOOTING.md) for setup and data questions.
 
 ## Advanced usage
 

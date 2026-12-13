@@ -2,7 +2,7 @@
 
 | Symptom | Check or fix |
 | --- | --- |
-| PowerShell cannot find `vulnscan` | Check the installation with `py -m pip show vulnscan`. From the project root, run `py -m vulnscan.cli --help` to use the module entry point. |
+| PowerShell cannot find `vulnscan` | Check the installation with `py -m pip show vulnscan`. From the project root, run `py -m vulnscan --help` to use the module entry point. |
 | `doctor` cannot find Nmap | Import an existing XML or JSON export directly. If Nmap is already installed, run `nmap --version` in a new terminal to check PATH. |
 | The inventory cannot be found | Run `vulnscan scan.xml` from the folder containing the export, or supply its full path. |
 | The XML fails validation | Export UTF-8 Nmap XML again and keep it within 64 MiB. Plain Nmap doctypes are supported. A partial document or a file containing entity declarations is rejected. |
