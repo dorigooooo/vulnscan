@@ -4,11 +4,11 @@
 | --- | --- |
 | PowerShell cannot find `vulnscan` | Check the installation with `py -m pip show vulnscan`. From the project root, run `py -m vulnscan.cli --help` to use the module entry point. |
 | `doctor` cannot find Nmap | Import an existing XML or JSON export directly. If Nmap is already installed, run `nmap --version` in a new terminal to check PATH. |
-| `analyze` finds no inventory | Put an authorized XML export in `scans`, or run `vulnscan analyze PATH_TO.xml`. Newest XML selection uses file modification time. |
+| The inventory cannot be found | Run `vulnscan scan.xml` from the folder containing the export, or supply its full path. |
 | The XML fails validation | Export UTF-8 Nmap XML again and keep it within 64 MiB. Plain Nmap doctypes are supported. A partial document or a file containing entity declarations is rejected. |
-| The report has fewer hosts than the inventory | Run `vulnscan plan 192.0.2.0/24` with your import range and inspect the printed count. Check `--exclude` and any `vulnscan.toml` scope defaults. |
+| The report has fewer hosts than the inventory | Check `--scope`, `--exclude`, and any `vulnscan.toml` defaults. The saved report records the applied scope. |
 | An expected HTTP or TLS finding is absent | HTTP header absence requires a complete recorded response. Confirm the import records the actual HTTP service or tunnel, TLS versions, or certificate properties used by the rule. A matching certificate subject and issuer alone does not establish self-signature. |
-| NVD is slow or advisory coverage shows failures | Public requests are paced. Run `vulnscan doctor` to check whether an optional key is set. Rerun the same analysis to reuse completed lookups and resume fresh partial pages. For local rules only, run `vulnscan analyze PATH_TO.xml --no-advisories`. |
+| NVD is slow or advisory coverage shows failures | Public requests are paced. Run `vulnscan doctor` to check whether an optional key is set. Rerun the same analysis to reuse completed lookups and resume fresh partial pages. For local rules only, run `vulnscan PATH_TO.xml --no-advisories`. |
 | KEV is missing or stale | Run `vulnscan doctor` for the local cache status. Check the report warnings and Run health. KEV attempts are limited to once a day and a failed refresh can leave a stale catalog in use. |
 | A reported CVE still needs review | Read the review reason, then compare the installed build, vendor packaging, and prerequisite configurations with your authoritative inventory. A current KEV designation does not resolve identity uncertainty. |
 | A port or finding moved to coverage changes | Compare collections from the same scope and collection point. Record that point on each run with `--vantage "Lab VLAN"`. A filtered or omitted service is insufficient evidence of closure. |

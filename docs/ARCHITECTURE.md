@@ -17,13 +17,13 @@ Nmap XML or JSON + optional device CSV
 
 | Modules | Responsibility |
 | --- | --- |
-| `cli`, `local`, `settings`, `targets`, `collection` | CLI entry points, local workflow and configuration defaults, IPv4 and IPv6 filtering, and collection context. |
+| `cli`, `analysis`, `local`, `settings`, `targets`, `collection` | CLI entry points, local workflow and configuration defaults, IPv4 and IPv6 filtering, and collection context. |
 | `inventory`, `xml_input`, `nmap_evidence`, `devices` | Bounded input parsing, incremental Nmap host parsing, recorded HTTP and TLS observations, and offline device context. |
 | `services`, `tls_check` | Evaluate recorded service, HTTP, and TLS configuration. |
-| `vulndb`, `kev`, `coverage` | Resolve application CPEs, resume validated NVD pages, annotate KEV matches, and record lookup outcomes per endpoint. |
+| `advisories`, `vulndb`, `kev`, `coverage` | Resolve application CPEs, resume validated NVD pages, annotate KEV matches, and record lookup outcomes per endpoint. |
 | `triage` | Atomically record and read time-limited analyst decisions keyed by IP, transport, port, and rule or CVE. |
 | `fortigate`, `fortigate_policy`, `fortigate_risk` | Stream allowlisted FortiOS backup fields, evaluate modeled WAN paths, enrich endpoint findings, and derive firewall configuration findings. |
-| `report` | Share finding and risk views across the terminal, HTML, and dashboard, and publish assessment data in JSON and CSV. |
+| `report_model`, `report_terminal`, `report_html`, `report_files` | Share finding and risk views across the terminal, HTML, and dashboard, and publish assessment data in JSON and CSV. |
 | `diff` | Compare saved assessments and separate verified transitions from differences in coverage. |
 | `dashboard`, `dashboard_template`, `assets/` | Browse, sort, and paginate saved reports in a read-only, loopback-first Flask interface. |
 | `metrics` | Collect RED data for terminal, HTML and JSON reports, and dashboard Run health. |
@@ -43,7 +43,7 @@ Nmap XML or JSON + optional device CSV
 
 Nmap XML parsing keeps the normalized inventory and discards each raw host tree after processing. JSON imports still decode a size-bounded document. Reports write one JSON record at a time and stream HTML, with risk ordering and summary structures retained in memory. NVD keeps a bounded in-process cache of unexpired raw responses. Each validated partial page is persisted under its CPE and offset for the next run. A page sequence must complete and have consistent results before it can count as completed advisory coverage.
 
-To reproduce the offline performance comparison, run `py -m benchmarks.red_inventory`. See the methodology and measured results in [REVIEW.md](REVIEW.md).
+To reproduce the offline performance comparison, run `py -m tests.benchmarks.red_inventory`. See the methodology and measured results in [REVIEW.md](REVIEW.md).
 
 ## FortiGate policy evidence
 

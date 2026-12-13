@@ -6,54 +6,33 @@
 
 **Authorized use only.** Use evidence from systems you own or have written permission to assess. The tool is for detection and reporting only. Scope options filter imported host records, and advisory lookups query public catalogs.
 
-## Quick start on Windows
+## Quick start
 
-Run these PowerShell commands from the project root with Python 3.11 or later.
+Use Python 3.11 or newer.
 
-1. Install the project and the dashboard extra.
-
-   ```powershell
-   py -m pip install -e '.[dashboard]'
-   ```
-
-2. Check the local setup.
+1. **Install** from the project root. This includes the dashboard.
 
    ```powershell
-   vulnscan doctor
+   py -m pip install .
    ```
 
-3. Validate the import scope and create the inventory folder. Replace the documentation range with your authorized range. Save an XML export from your approved collector in `scans`.
+2. **Collect** an authorized scan with Nmap and save its XML export as `scan.xml`. If you already have an XML or JSON inventory, use that file. [Official Nmap downloads](https://nmap.org/download.html) · [Nmap XML output](https://nmap.org/book/man-output.html)
+
+3. **Open the assessment** from the folder containing the file.
 
    ```powershell
-   vulnscan plan 192.0.2.0/24
-   New-Item -ItemType Directory -Force scans
+   vulnscan scan.xml
    ```
 
-4. Analyze the newest XML and open its HTML report. Use the same `--vantage` label for repeat collections from the same point. This example runs without advisory requests.
+The command writes reports to `reports/` and opens that assessment in the local dashboard. If the dashboard cannot start, it opens the saved HTML instead. Leave the terminal running while you browse. Press Ctrl+C to stop the dashboard after reviewing the results.
 
-   ```powershell
-   vulnscan analyze --scope 192.0.2.0/24 --vantage "Lab VLAN" --no-advisories --metrics
-   vulnscan open
-   ```
+Use `python3 -m pip install .` on macOS or Linux. On Windows, `py -m vulnscan.cli scan.xml` works from the source checkout if the command is missing from PATH. See [Troubleshooting](docs/TROUBLESHOOTING.md) for setup and data questions.
 
-For a first run with synthetic evidence, use `vulnscan analyze tests/fixtures/synthetic_inventory.json --no-advisories --metrics`.
-For setup and data questions, see [Troubleshooting](TROUBLESHOOTING.md).
+## Advanced usage
 
-## Install
+Run `vulnscan --help` for the five common usages and `vulnscan --help-all` for advanced options. Run `vulnscan serve` to open the latest saved assessment, `vulnscan compare` for the two latest reports, `vulnscan doctor` to check setup, or `vulnscan triage` to record a finding decision.
 
-Use Python 3.11 or later. Run the command for your platform from the project root.
-
-```powershell
-py -3 -m pip install .
-```
-
-```sh
-python3 -m pip install .
-```
-
-Run `vulnscan --help` for examples covering every option. From the source checkout, the equivalent entry point is `py -m vulnscan.cli` on Windows or `python3 -m vulnscan.cli` on Linux.
-
-If you collect Nmap XML, install Nmap using the Windows installer or your Linux distribution's package manager, then run `nmap --version` to verify the installation. You can import an existing XML or JSON file without installing Nmap locally. [Official Nmap downloads](https://nmap.org/download.html) · [Nmap installation guide](https://nmap.org/book/install.html)
+By default, an assessment includes every imported host, uses internal exposure, records this computer's hostname as its vantage label, and reads any FortiGate or triage defaults from `vulnscan.toml`. Use `--vantage` to record the actual collection point when it was a different machine or network. Use `--no-browser` for report generation without starting the dashboard, or `--json-stdout` for machine-readable output.
 
 ### Optional NVD API key
 
@@ -73,23 +52,21 @@ export NVD_API_KEY='<your-key>'
 
 Use `--no-advisories` for configuration and TLS checks without NVD or KEV requests. NVD receives the derived product CPE for each lookup. This product uses data from the NVD API but is not endorsed or certified by the NVD. [NVD Vulnerability API](https://nvd.nist.gov/developers/vulnerabilities)
 
-## Example workflow
+### Scope and comparison examples
 
-1. Export an authorized Nmap collection to `scan.xml`. In your collection command, Nmap's `-sV` option records service versions and `-oX scan.xml` selects XML output. The importer also reads recorded `ssl-cert`, `ssl-enum-ciphers`, `http-headers`, and `http-title` results. You can also start with a JSON inventory. [Nmap service version detection](https://nmap.org/book/man-version-detection.html) · [Nmap XML output](https://nmap.org/book/man-output.html)
-2. Import the file and assess the selected hosts. The example keeps records under `192.0.2.0/24` and excludes `192.0.2.1`.
+To limit the imported records to `192.0.2.0/24` while excluding `192.0.2.1`, pass the filter to the file command.
 
-   ```text
-   vulnscan scan.xml --scope 192.0.2.0/24 --exclude 192.0.2.1
-   ```
+```text
+vulnscan scan.xml --scope 192.0.2.0/24 --exclude 192.0.2.1
+```
 
-3. Open the HTML path listed in the terminal summary. Reports show a local date and time with the recorded vantage when available. The default output directory is `reports/`. New JSON, CSV, and HTML exports share a short name such as `vulnscan-2026-12-12-1331`. Additional exports in the same minute use numbered suffixes. Existing report files still open. Use `--json-stdout` to print full findings and report paths as JSON for a script.
-4. Import a later collection from the same vantage point and with the same scope. Use `--vantage "Lab management VLAN"` on both imports to record the collection point. Use `vulnscan compare` for the two latest generated runs or supply the two saved report paths, oldest first.
+To compare particular reports, pass the saved JSON paths from oldest to newest.
 
-   ```text
-   vulnscan --diff old.json new.json
-   ```
+```text
+vulnscan compare old.json new.json
+```
 
-   Both comparison commands display friendly report labels. Add `--json-stdout` if a script needs the original paths.
+Add `--json-stdout` if a script needs the original paths. The older `--diff` form remains supported. New JSON, CSV, and HTML exports share a short name such as `vulnscan-2026-12-12-1331`, with numbered suffixes for additional exports in the same minute. For service and certificate assessment, the importer reads recorded versions and `ssl-cert`, `ssl-enum-ciphers`, `http-headers` and `http-title` evidence when present. [Nmap service version detection](https://nmap.org/book/man-version-detection.html)
 
 ### Sample report
 
@@ -169,16 +146,14 @@ Nmap XML can provide recorded MAC addresses and manufacturer labels. Use `--devi
 
 ## FortiGate firewall exposure
 
-`vulnscan analyze --fortigate PATH` reads a FortiOS text backup alongside the inventory. It examines recorded WAN interfaces and zones, address and service groups, and policy paths through virtual IPs (VIPs). It reads the backup locally and makes no connection to the firewall.
+`vulnscan scan.xml --fortigate PATH` reads a FortiOS text backup alongside the inventory. It examines recorded WAN interfaces and zones, address and service groups, and policy paths through virtual IPs (VIPs). It reads the backup locally and makes no connection to the firewall.
 
 In the FortiGate web interface, use **System > Configuration > Backup**. Some FortiOS versions put **Configuration > Backup** under the account menu. Choose the **FortiOS** format, turn **Encryption** off for this local copy, and enable **Password masking** when available. For a multi-VDOM appliance, use the export for the VDOM that covers the inventory. Keep the backup private, outside version control. [Fortinet backup instructions](https://docs.fortinet.com/document/fortigate/7.6.3/administration-guide/324674/backing-up-the-configuration) · [Fortinet VDOM backup instructions](https://docs.fortinet.com/document/fortigate/7.4.0/administration-guide/87472)
 
 Try the feature with the synthetic office fixture. It uses documentation addresses and a fictional camera. `--no-advisories` also suppresses public advisory lookups.
 
 ```powershell
-py -m vulnscan.cli analyze tests/fixtures/fortigate-office-inventory.json --fortigate tests/fixtures/fortigate-office.conf --no-advisories --output reports/fortigate-demo --metrics
-py -m vulnscan.cli open --reports-dir reports/fortigate-demo
-py -m vulnscan.cli serve --reports-dir reports/fortigate-demo
+py -m vulnscan.cli tests/fixtures/fortigate-office-inventory.json --fortigate tests/fixtures/fortigate-office.conf --no-advisories --output reports/fortigate-demo --metrics
 ```
 
 Check **Firewall exposure** for policy IDs and VIP names. The demo shows a camera finding raised from High to Critical, a scheduled policy requiring review, an internal-only database finding, WAN administration settings, and a disabled risky policy.
@@ -198,7 +173,7 @@ wan_interfaces = ["wan1", "wan2"]
 
 ## Read-only dashboard
 
-Install the dashboard extra with `python -m pip install '.[dashboard]'`, then run `vulnscan serve --reports-dir reports`. It uses Waitress when installed and otherwise uses Flask's built-in server. The browser opens automatically. Add `--no-browser` to keep startup in the terminal.
+The file command opens the new assessment. Run `vulnscan serve` to reopen the latest report, or pass `--reports-dir` for a different folder. Waitress serves the dashboard locally, with a built-in Flask server fallback. Use `--no-browser` to start the server without opening the browser.
 
 **Start here** guides you through your first import when the report folder is empty. The dashboard uses friendly report labels in lists and selectors. Hover over a report label in the list or overview to see its filename. The sun or moon button is labeled **Change theme**. The dashboard follows the OS theme until you pick one, then remembers your choice. Standalone HTML reports follow the OS theme. [Open the loopback dashboard](http://127.0.0.1:5000/)
 
@@ -219,11 +194,13 @@ reports_dir = "reports"
 triage_file = "local-triage.json"
 ```
 
-Run `vulnscan analyze scan.xml --metrics` to see rounded rates, durations in milliseconds, and total run time in the terminal. Percentiles appear for stages with multiple samples. The saved JSON, HTML, and dashboard still provide the underlying measurements. Use `--debug` to show a traceback when diagnosing a reported error.
+Run `vulnscan scan.xml --metrics` to see rounded rates, durations in milliseconds, and total run time in the terminal. Percentiles appear for stages with multiple samples. The saved JSON, HTML, and dashboard still provide the underlying measurements. Use `--debug` to show a traceback when diagnosing a reported error.
 
 ## Tests
 
-Install the editable package and test runner with `python -m pip install -r requirements.txt`. Run `py -m pytest` on Windows or `python3 -m pytest` on Linux. Advisory tests mock network requests.
+Install test dependencies with `python -m pip install ".[test]"`. Run `py -m pytest` on Windows or `python3 -m pytest` on Linux. Advisory requests are mocked.
+
+Run the synthetic performance benchmark with `py -m tests.benchmarks.red_inventory`. See the [architecture](docs/ARCHITECTURE.md) and [workflow review](docs/REVIEW.md).
 
 ## License
 
