@@ -56,41 +56,8 @@ def apply_firewall(
             if key not in endpoints:
                 endpoints[key] = model.evaluate(*key)
 
-    updated = []
-    for finding in findings:
-        reach = endpoints.get((finding.ip, finding.protocol, finding.port)) if (
-            finding.protocol is not None and finding.port is not None
-        ) else None
-        if reach is not None:
-            boosted = _STEP_UP.get(finding.severity, finding.severity) if (
-                reach.status == ExposureStatus.INTERNET and finding.severity is not None
-            ) else finding.severity
-            finding = replace(finding, severity=boosted, original_severity=finding.severity or "Unrated",
-                              firewall=reach, firewall_priority="Lower" if reach.status == ExposureStatus.INTERNAL
-                              else "Elevated" if reach.status == ExposureStatus.INTERNET else "Review")
-        updated.append(finding)
-
-    high_hosts = {item.ip for item in updated if item.severity in {Severity.HIGH, Severity.CRITICAL} and item.triage is None}
-    issues = list(_configuration_issues(model))
-    correlated: dict[Address, dict[str, Reachability]] = defaultdict(dict)
-    for (ip, protocol, port), reach in endpoints.items():
-        if ip in high_hosts and "open" in states[ip, protocol, port]:
-            for vip in reach.vip_names:
-                if vip not in correlated[ip] or reach.status == ExposureStatus.INTERNET:
-                    correlated[ip][vip] = reach
-    for ip in sorted(high_hosts, key=lambda address: (address.version, int(address))):
-        candidates = set(correlated[ip]) | set(model.configured_vips(ip))
-        for vip in sorted(candidates):
-            reach = correlated[ip].get(vip)
-            evidence = (reach.status.value, "Candidate policies " + ", ".join(reach.policy_ids)) if reach else (
-                "Configured WAN VIP mapping. Verify whether an enabled policy permits the forward.",
-            )
-            issues.append(_Issue(
-                "firewall.vip-risky-host", "VIP maps to a host with High or Critical findings",
-                Severity.HIGH if reach else Severity.MEDIUM, str(ip), (f"VIP {vip}", *evidence),
-                "Review the port forward and restrict its source scope. Address the host findings before retaining WAN access.",
-                vip_name=vip,
-            ))
+    updated = _apply_endpoint_risk(findings, endpoints)
+    issues = [*_configuration_issues(model), *_vip_issues(model, updated, endpoints, states)]
     counts = Counter(item.status.value for item in endpoints.values())
     return updated, {
         "wan_interfaces": list(model.wan),
@@ -105,6 +72,53 @@ def apply_firewall(
         "findings": [asdict(issue) for issue in issues],
         "warnings": model.warnings,
     }
+
+
+def _apply_endpoint_risk(
+    findings: Iterable[ReportFinding], endpoints: dict[tuple[Address, str, int], Reachability],
+) -> list[ReportFinding]:
+    updated = []
+    for finding in findings:
+        reach = endpoints.get((finding.ip, finding.protocol, finding.port)) if (
+            finding.protocol is not None and finding.port is not None
+        ) else None
+        if reach is not None:
+            boosted = _STEP_UP.get(finding.severity, finding.severity) if (
+                reach.status == ExposureStatus.INTERNET and finding.severity is not None
+            ) else finding.severity
+            finding = replace(finding, severity=boosted, original_severity=finding.severity or "Unrated",
+                              firewall=reach, firewall_priority="Lower" if reach.status == ExposureStatus.INTERNAL
+                              else "Elevated" if reach.status == ExposureStatus.INTERNET else "Review")
+        updated.append(finding)
+    return updated
+
+
+def _vip_issues(
+    model: FortiGatePolicy, updated: list[ReportFinding], endpoints: dict[tuple[Address, str, int], Reachability],
+    states: dict[tuple[Address, str, int], set[str]],
+) -> list[_Issue]:
+    high_hosts = {item.ip for item in updated if item.severity in {Severity.HIGH, Severity.CRITICAL} and item.triage is None}
+    issues: list[_Issue] = []
+    correlated: dict[Address, dict[str, Reachability]] = defaultdict(dict)
+    for (ip, protocol, port), reach in endpoints.items():
+        if ip in high_hosts and "open" in states[ip, protocol, port]:
+            for vip in reach.vip_names:
+                if vip not in correlated[ip] or reach.status == ExposureStatus.INTERNET:
+                    correlated[ip][vip] = reach
+    for ip in sorted(high_hosts, key=lambda address: (address.version, int(address))):
+        candidates = set(correlated[ip]) | set(model.configured_vips(ip))
+        for vip in sorted(candidates):
+            matched = correlated[ip].get(vip)
+            evidence = (matched.status.value, "Candidate policies " + ", ".join(matched.policy_ids)) if matched else (
+                "Configured WAN VIP mapping. Verify whether an enabled policy permits the forward.",
+            )
+            issues.append(_Issue(
+                "firewall.vip-risky-host", "VIP maps to a host with High or Critical findings",
+                Severity.HIGH if matched else Severity.MEDIUM, str(ip), (f"VIP {vip}", *evidence),
+                "Review the port forward and restrict its source scope. Address the host findings before retaining WAN access.",
+                vip_name=vip,
+            ))
+    return issues
 
 
 def _configuration_issues(model: FortiGatePolicy) -> Iterable[_Issue]:

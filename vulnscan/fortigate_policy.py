@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from ipaddress import ip_address, ip_network
@@ -169,51 +169,12 @@ class FortiGatePolicy:
         vip_names: set[str] = set()
         reasons = set(self.warnings) if self.incomplete else set()
         for wan in self.wan:
-            preceding_denies = []
-            for policy_id, policy in self.policies.items():
-                if setting(policy, "status") == "disable" or not re.fullmatch(r"[0-9]{1,10}", policy_id):
-                    continue
-                ingress = self.ingress(policy.get("srcintf", ()), wan)
-                if ingress is False:
-                    continue
-                action = setting(policy, "action", "deny")
-                if action == "deny":
-                    preceding_denies.append((ingress, policy))
-                    continue
-                for route in self._destinations(policy, ip, port, protocol, wan):
-                    service = self._service(policy.get("service", ()), protocol, route.port)
-                    if service is False and route.uncertainty is None and not self._dynamic(policy):
-                        continue
-                    uncertainty = self._conditions(policy, route, ingress, service, wan)
-                    denied = False
-                    for earlier_ingress, earlier in preceding_denies:
-                        if route.vip:
-                            if setting(earlier, "match-vip") != "disable":
-                                uncertainty.add("An earlier deny policy may affect the VIP path.")
-                            continue
-                        targets = self._destinations(earlier, ip, port, protocol, wan)
-                        overlap = [target for target in targets
-                                   if self._service(earlier.get("service", ()), protocol, target.port) is not False
-                                   or self._dynamic(earlier)]
-                        if not overlap:
-                            continue
-                        if not route.vip and any(
-                            not self._conditions(earlier, target, earlier_ingress,
-                                                 self._service(earlier.get("service", ()), protocol, target.port), wan)
-                            for target in overlap if target.vip is None
-                        ):
-                            denied = True
-                            break
-                        uncertainty.add("An earlier deny policy may affect this path.")
-                    if denied:
-                        continue
-                    if not route.vip and not _public_candidate(route.ip):
-                        uncertainty.add("Non-public destination requires verification of upstream routing or NAT.")
-                    policy_ids.add(policy_id)
-                    if route.vip:
-                        vip_names.add(route.vip)
-                    reasons.update(uncertainty)
-                    confirmed |= not uncertainty
+            for policy_id, route, uncertainty in self._accepted_routes((ip, protocol, port), wan):
+                policy_ids.add(policy_id)
+                if route.vip:
+                    vip_names.add(route.vip)
+                reasons.update(uncertainty)
+                confirmed |= not uncertainty
         if confirmed and not self.incomplete:
             status = ExposureStatus.INTERNET
         elif policy_ids or self.incomplete:
@@ -222,6 +183,52 @@ class FortiGatePolicy:
             status = ExposureStatus.INTERNAL
             reasons.add("No matching enabled WAN accept path was found in the modeled policies.")
         return Reachability(status, tuple(sorted(policy_ids, key=int)), tuple(sorted(vip_names)), tuple(sorted(reasons)))
+
+    def _accepted_routes(
+        self, endpoint: tuple[Address, str, int], wan: str,
+    ) -> Iterator[tuple[str, _Route, set[str]]]:
+        ip, protocol, port = endpoint
+        preceding_denies: list[tuple[bool | None, Fields]] = []
+        for policy_id, policy in self.policies.items():
+            if setting(policy, "status") == "disable" or not re.fullmatch(r"[0-9]{1,10}", policy_id):
+                continue
+            ingress = self.ingress(policy.get("srcintf", ()), wan)
+            if ingress is False:
+                continue
+            if setting(policy, "action", "deny") == "deny":
+                preceding_denies.append((ingress, policy))
+                continue
+            for route in self._destinations(policy, ip, port, protocol, wan):
+                service = self._service(policy.get("service", ()), protocol, route.port)
+                if service is False and route.uncertainty is None and not self._dynamic(policy):
+                    continue
+                denied, uncertainty = self._prior_denial(endpoint, wan, route, preceding_denies)
+                if denied:
+                    continue
+                uncertainty.update(self._conditions(policy, route, ingress, service, wan))
+                if not route.vip and not _public_candidate(route.ip):
+                    uncertainty.add("Non-public destination requires verification of upstream routing or NAT.")
+                yield policy_id, route, uncertainty
+
+    def _prior_denial(
+        self, endpoint: tuple[Address, str, int], wan: str, route: _Route,
+        preceding_denies: list[tuple[bool | None, Fields]],
+    ) -> tuple[bool, set[str]]:
+        ip, protocol, port = endpoint
+        uncertainty: set[str] = set()
+        for ingress, earlier in preceding_denies:
+            if route.vip:
+                if setting(earlier, "match-vip") != "disable":
+                    uncertainty.add("An earlier deny policy may affect the VIP path.")
+                continue
+            for target in self._destinations(earlier, ip, port, protocol, wan):
+                service = self._service(earlier.get("service", ()), protocol, target.port)
+                if service is False and not self._dynamic(earlier):
+                    continue
+                if target.vip is None and not self._conditions(earlier, target, ingress, service, wan):
+                    return True, uncertainty
+                uncertainty.add("An earlier deny policy may affect this path.")
+        return False, uncertainty
 
     def _dynamic(self, fields: Fields) -> bool:
         return any(setting(fields, key) == "enable" for key in _DYNAMIC_SELECTOR)
@@ -277,26 +284,32 @@ class FortiGatePolicy:
                 continue
             group = self.groups.get(name, self.vip_groups.get(name))
             if group is not None:
-                if name in self.vip_groups and self.ingress(group.get("interface", ("any",)), wan) is False:
-                    continue
-                members = group.get("member", ())
-                if not members or "__uncertain__" in group or setting(group, "exclude") == "enable":
-                    routes.append(_Route(ip, port, uncertainty="Destination group has exclusions or missing members."))
-                    continue
-                if name in self.vip_groups and self.ingress(group.get("interface", ("any",)), wan) is None:
-                    routes.append(_Route(ip, port, uncertainty="VIP group interface binding is uncertain."))
-                    continue
+                members, uncertainty = self._destination_group(name, group, wan)
+                if uncertainty:
+                    routes.append(_Route(ip, port, uncertainty=uncertainty))
                 pending.extend((member, trail | {name}) for member in members)
-            elif name in self.vips:
-                route = self._vip(name, ip, port, protocol, wan)
-                if route:
-                    routes.append(route)
             else:
-                matched = self._address(name, ip)
-                if matched is not False:
-                    routes.append(_Route(ip, port, uncertainty=None if matched else
-                                         "Destination address is dynamic, unsupported, or missing."))
+                route = self._vip(name, ip, port, protocol, wan) if name in self.vips else self._direct_route(name, ip, port)
+                if route is not None:
+                    routes.append(route)
         return routes
+
+    def _direct_route(self, name: str, ip: Address, port: int) -> _Route | None:
+        matched = self._address(name, ip)
+        if matched is False:
+            return None
+        return _Route(ip, port, uncertainty=None if matched else "Destination address is dynamic, unsupported, or missing.")
+
+    def _destination_group(self, name: str, group: Fields, wan: str) -> tuple[tuple[str, ...], str | None]:
+        binding = self.ingress(group.get("interface", ("any",)), wan) if name in self.vip_groups else True
+        if binding is False:
+            return (), None
+        members = group.get("member", ())
+        if not members or "__uncertain__" in group or setting(group, "exclude") == "enable":
+            return (), "Destination group has exclusions or missing members."
+        if binding is None:
+            return (), "VIP group interface binding is uncertain."
+        return members, None
 
     def _address(self, name: str, ip: Address) -> bool | None:
         if name.casefold() == "all":
@@ -319,48 +332,30 @@ class FortiGatePolicy:
         if setting(fields, "type", "static-nat") != "static-nat":
             return _Route(ip, port, name, "VIP mapping type requires manual review.")
         mapped = _span(setting(fields, "mappedip"))
-        external = _span(setting(fields, "extip"))
-        if external and external[0] == external[1] and external[0].is_unspecified:
-            wan_address = interface_ip(self.interfaces[wan])
-            external = (wan_address, wan_address) if wan_address and wan_address.version == external[0].version else None
+        external = self._external_span(fields, wan)
         inward = _contains(mapped, ip)
         outward = _contains(external, ip)
         if inward is False and outward is False:
             return None
-        uncertainty = None
-        if (binding is None or not mapped or not external or "__uncertain__" in fields
-                or fields.get("src-filter") or fields.get("service")):
-            uncertainty = "VIP uses an unsupported mapping, filter, or interface binding."
-        if external is not None:
-            if not _public_candidate(external[0]):
-                uncertainty = "VIP external address requires verification of upstream routing or NAT."
+        uncertainty = _vip_address_uncertainty(fields, binding, mapped, external)
         translated = mapped[0] if mapped and outward else ip
-        if mapped and mapped[0] != mapped[1]:
-            uncertainty = "VIP has a mapped address range requiring manual review."
         if setting(fields, "portforward") == "enable":
-            incoming = _ports(setting(fields, "extport"))
-            outgoing = _ports(setting(fields, "mappedport"))
-            if setting(fields, "protocol", "tcp") not in {"tcp", "udp", "sctp"}:
-                uncertainty = "VIP protocol requires manual review."
-            elif setting(fields, "protocol", "tcp") != protocol:
+            translation = _translate_port(fields, protocol, port, bool(outward), uncertainty)
+            if translation is None:
                 return None
-            if not incoming or not outgoing:
-                uncertainty = "VIP port translation requires manual review."
-            else:
-                if outgoing[0] == outgoing[1]:
-                    outgoing = (outgoing[0], outgoing[0] + incoming[1] - incoming[0])
-                span = incoming if outward else outgoing
-                if not span[0] <= port <= span[1] and uncertainty is None:
-                    return None
-                if outward and incoming[1] - incoming[0] == outgoing[1] - outgoing[0]:
-                    port = outgoing[0] + port - incoming[0]
-                elif incoming[1] - incoming[0] != outgoing[1] - outgoing[0]:
-                    uncertainty = "VIP port ranges require manual review."
-                if not 1 <= port <= 65535 or outgoing[1] > 65535:
-                    return _Route(translated, min(max(port, 1), 65535), name, "VIP has an invalid translated port range.")
+            port, uncertainty, invalid = translation
+            if invalid:
+                return _Route(translated, port, name, uncertainty)
         if self._vip_overlap(name, wan):
             uncertainty = "VIP has an overlapping external mapping."
         return _Route(translated, port, name, uncertainty)
+
+    def _external_span(self, fields: Fields, wan: str) -> tuple[Address, Address] | None:
+        external = _span(setting(fields, "extip"))
+        if external and external[0] == external[1] and external[0].is_unspecified:
+            wan_address = interface_ip(self.interfaces[wan])
+            return (wan_address, wan_address) if wan_address and wan_address.version == external[0].version else None
+        return external
 
     def _vip_overlap(self, name: str, wan: str) -> bool:
         key = name, wan
@@ -395,28 +390,74 @@ class FortiGatePolicy:
                 else:
                     pending.extend((member, trail | {name}) for member in group["member"])
             elif (fields := self.services.get(name)) is not None:
-                if any(key in fields for key in ("__uncertain__", "iprange", "fqdn", "protocol-number")):
-                    unknown = True
-                    continue
-                if setting(fields, "protocol", "TCP/UDP/SCTP") != "TCP/UDP/SCTP":
-                    unknown = True
-                    continue
-                for value in fields.get(f"{protocol}-portrange", ()):
-                    destination, colon, _source = value.partition(":")
-                    bounds = _ports(destination)
-                    if bounds is None:
-                        unknown = True
-                    elif bounds[0] <= port <= bounds[1]:
-                        if colon:
-                            unknown = True
-                        else:
-                            return True
-            elif name.upper() in _BUILTIN_TCP:
-                if protocol == "tcp" and _BUILTIN_TCP[name.upper()] == port:
+                match = _custom_service(fields, protocol, port)
+                if match is True:
                     return True
+                unknown |= match is None
             else:
-                unknown = True
+                builtin_port = _BUILTIN_TCP.get(name.upper())
+                if protocol == "tcp" and builtin_port == port:
+                    return True
+                unknown |= builtin_port is None
         return None if unknown else False
+
+
+def _custom_service(fields: Fields, protocol: str, port: int) -> bool | None:
+    if any(key in fields for key in ("__uncertain__", "iprange", "fqdn", "protocol-number")):
+        return None
+    if setting(fields, "protocol", "TCP/UDP/SCTP") != "TCP/UDP/SCTP":
+        return None
+    unknown = False
+    for value in fields.get(f"{protocol}-portrange", ()):
+        destination, colon, _source = value.partition(":")
+        bounds = _ports(destination)
+        if bounds is None:
+            unknown = True
+        elif bounds[0] <= port <= bounds[1]:
+            if not colon:
+                return True
+            unknown = True
+    return None if unknown else False
+
+
+def _vip_address_uncertainty(
+    fields: Fields, binding: bool | None, mapped: tuple[Address, Address] | None, external: tuple[Address, Address] | None,
+) -> str | None:
+    if mapped and mapped[0] != mapped[1]:
+        return "VIP has a mapped address range requiring manual review."
+    if external and not _public_candidate(external[0]):
+        return "VIP external address requires verification of upstream routing or NAT."
+    if (binding is None or not mapped or not external or "__uncertain__" in fields
+            or fields.get("src-filter") or fields.get("service")):
+        return "VIP uses an unsupported mapping, filter, or interface binding."
+    return None
+
+
+def _translate_port(
+    fields: Fields, protocol: str, port: int, outward: bool, uncertainty: str | None,
+) -> tuple[int, str | None, bool] | None:
+    vip_protocol = setting(fields, "protocol", "tcp")
+    if vip_protocol not in {"tcp", "udp", "sctp"}:
+        uncertainty = "VIP protocol requires manual review."
+    elif vip_protocol != protocol:
+        return None
+    incoming = _ports(setting(fields, "extport"))
+    outgoing = _ports(setting(fields, "mappedport"))
+    if not incoming or not outgoing:
+        return port, "VIP port translation requires manual review.", False
+    length = incoming[1] - incoming[0]
+    if outgoing[0] == outgoing[1]:
+        outgoing = (outgoing[0], outgoing[0] + length)
+    span = incoming if outward else outgoing
+    if not span[0] <= port <= span[1] and uncertainty is None:
+        return None
+    if length != outgoing[1] - outgoing[0]:
+        uncertainty = "VIP port ranges require manual review."
+    elif outward:
+        port = outgoing[0] + port - incoming[0]
+    if not 1 <= port <= 65535 or outgoing[1] > 65535:
+        return min(max(port, 1), 65535), "VIP has an invalid translated port range.", True
+    return port, uncertainty, False
 
 
 def _overlapping_vips(fields: Fields, bounds: tuple[Address, Address], other: Fields) -> bool:

@@ -84,17 +84,124 @@ def _quote_state(line: str, quote: str) -> str:
     return quote
 
 
+@dataclass(slots=True)
+class _BackupReader:
+    objects: dict[str, dict[str, Fields]] = field(default_factory=dict)
+    warnings: set[str] = field(default_factory=set)
+    blocks: list[_Block] = field(default_factory=list)
+    unsupported: bool = False
+    quote: str = ""
+    pem: bool = False
+    saw_config: bool = False
+
+    def feed(self, line: str, number: int) -> None:
+        if self._skip_line(line):
+            return
+        command, *rest = line.split(None, 1)
+        tail = rest[0] if rest else ""
+        if command == "config":
+            self._enter(tail, number)
+            return
+        if not self.saw_config:
+            raise FortiGateError(f"FortiGate backup is encrypted or is not FortiOS text. {_EXPORT}")
+        if not self.blocks:
+            raise _syntax(number)
+        block = self.blocks[-1]
+        if command == "edit":
+            self._edit(block, tail, number)
+        elif command == "next":
+            self._next(block, tail, number)
+        elif command == "end":
+            if block.active is not None or tail:
+                raise _syntax(number)
+            self.blocks.pop()
+        else:
+            self._setting(block, command, tail)
+
+    def _skip_line(self, line: str) -> bool:
+        if self.quote:
+            self.quote = _quote_state(line, self.quote)
+            return True
+        if self.pem or line.startswith("-----BEGIN "):
+            self.pem = not line.startswith("-----END ")
+            return True
+        if not line or line.startswith("#"):
+            header = line.casefold()
+            if not self.saw_config and (header.startswith(("#encrypted", "#config-encrypted"))
+                                        or re.search(r":(?:enc|encrypted)(?:[:=]|$)", header)):
+                raise FortiGateError(f"FortiGate backup is encrypted. {_EXPORT}")
+            return True
+        return False
+
+    def _enter(self, tail: str, number: int) -> None:
+        if not tail or len(self.blocks) >= 64:
+            raise _syntax(number)
+        self.saw_config = True
+        section = " ".join(tail.split())
+        if section in _UNSUPPORTED:
+            self.warnings.add(_UNSUPPORTED[section])
+            self.unsupported |= section not in {"firewall local-in-policy", "firewall local-in-policy6"}
+        if self.blocks and self.blocks[-1].retained and self.blocks[-1].active is not None:
+            self.blocks[-1].fields["__uncertain__"] = ("yes",)
+            self.warnings.add("Nested settings inside supported objects require manual review.")
+        self.blocks.append(_Block(section, not self.blocks and section in _FIELDS))
+
+    def _edit(self, block: _Block, tail: str, number: int) -> None:
+        if block.active is not None or not tail:
+            raise _syntax(number)
+        quote = _quote_state(tail, "")
+        if not block.retained:
+            self.quote = quote
+            block.active = ""
+            return
+        if _SECRET.search(tail) or quote:
+            raise _syntax(number)
+        names = shlex.split(tail)
+        if len(names) != 1 or not names[0] or len(names[0]) > 255 or not names[0].isprintable():
+            raise _syntax(number)
+        block.active = names[0]
+
+    def _next(self, block: _Block, tail: str, number: int) -> None:
+        if block.active is None or tail:
+            raise _syntax(number)
+        if block.retained:
+            records = self.objects.setdefault(block.section, {})
+            if block.active in records:
+                self.unsupported = True
+                self.warnings.add("Duplicate object definitions require manual review.")
+            records[block.active] = block.fields
+        block.active, block.fields = None, {}
+
+    def _setting(self, block: _Block, command: str, tail: str) -> None:
+        key, value = (tail.split(None, 1) + ["", ""])[:2]
+        self.quote = _quote_state(value, "")
+        if (command, block.section, key, value) == ("set", "system settings", "central-nat", "enable"):
+            self.warnings.add("Central NAT requires manual review.")
+            self.unsupported = True
+        if not block.retained or block.active is None or key not in _FIELDS[block.section].split():
+            return
+        if command != "set" or not value or self.quote or _SECRET.search(value):
+            block.fields.pop(key, None)
+            block.fields["__uncertain__"] = ("yes",)
+            self.warnings.add("An unsupported or redacted object setting requires manual review.")
+        else:
+            block.fields[key] = tuple(shlex.split(value))
+
+    def finish(self, number: int) -> FortiGateConfig:
+        if self.blocks or self.quote or self.pem:
+            raise _syntax(number)
+        if not self.saw_config:
+            raise FortiGateError(f"No FortiOS configuration blocks found. {_EXPORT}")
+        if not self.objects:
+            self.unsupported = True
+            self.warnings.add("No supported policy or interface objects were recorded.")
+        return FortiGateConfig(self.objects, tuple(sorted(self.warnings)), self.unsupported)
+
+
 def load_fortigate(path: str | Path) -> FortiGateConfig:
     """Read only allowed fields. Sensitive lines are never tokenized or retained."""
-    objects: dict[str, dict[str, Fields]] = {}
-    warnings: set[str] = set()
-    unsupported = False
-    blocks: list[_Block] = []
-    quote = ""
-    pem = False
-    total = 0
-    number = 0
-    saw_config = False
+    reader = _BackupReader()
+    total = number = 0
     try:
         with Path(path).open("rb") as stream:
             while raw := stream.readline(_LINE_LIMIT + 1):
@@ -104,76 +211,7 @@ def load_fortigate(path: str | Path) -> FortiGateConfig:
                     raise FortiGateError("FortiGate backup exceeds the supported size limit.")
                 if b"\0" in raw:
                     raise FortiGateError(f"FortiGate backup looks encrypted or binary. {_EXPORT}")
-                line = raw.decode("utf-8-sig" if number == 1 else "utf-8").strip()
-                if quote:
-                    quote = _quote_state(line, quote)
-                    continue
-                if pem or line.startswith("-----BEGIN "):
-                    pem = not line.startswith("-----END ")
-                    continue
-                if not line or line.startswith("#"):
-                    header = line.casefold()
-                    if not saw_config and (header.startswith(("#encrypted", "#config-encrypted"))
-                                           or re.search(r":(?:enc|encrypted)(?:[:=]|$)", header)):
-                        raise FortiGateError(f"FortiGate backup is encrypted. {_EXPORT}")
-                    continue
-                command, *rest = line.split(None, 1)
-                tail = rest[0] if rest else ""
-                if not saw_config and command != "config":
-                    raise FortiGateError(f"FortiGate backup is encrypted or is not FortiOS text. {_EXPORT}")
-                if command == "config":
-                    if not tail or len(blocks) >= 64:
-                        raise _syntax(number)
-                    saw_config = True
-                    section = " ".join(tail.split())
-                    if section in _UNSUPPORTED:
-                        warnings.add(_UNSUPPORTED[section])
-                        unsupported |= section not in {"firewall local-in-policy", "firewall local-in-policy6"}
-                    if blocks and blocks[-1].retained and blocks[-1].active is not None:
-                        blocks[-1].fields["__uncertain__"] = ("yes",)
-                        warnings.add("Nested settings inside supported objects require manual review.")
-                    blocks.append(_Block(section, not blocks and section in _FIELDS))
-                elif command == "edit" and blocks and blocks[-1].active is None and tail:
-                    block = blocks[-1]
-                    if not block.retained:
-                        quote = _quote_state(tail, "")
-                        block.active = ""
-                        continue
-                    if _SECRET.search(tail) or _quote_state(tail, ""):
-                        raise _syntax(number)
-                    names = shlex.split(tail)
-                    if len(names) != 1 or not names[0] or len(names[0]) > 255 or not names[0].isprintable():
-                        raise _syntax(number)
-                    block.active = names[0]
-                elif command == "next" and blocks and blocks[-1].active is not None and not tail:
-                    block = blocks[-1]
-                    if block.retained and block.active is not None:
-                        records = objects.setdefault(block.section, {})
-                        if block.active in records:
-                            unsupported = True
-                            warnings.add("Duplicate object definitions require manual review.")
-                        records[block.active] = block.fields
-                    block.active, block.fields = None, {}
-                elif command == "end" and blocks and blocks[-1].active is None and not tail:
-                    blocks.pop()
-                elif command in {"edit", "end", "next"} or not blocks:
-                    raise _syntax(number)
-                else:
-                    block = blocks[-1]
-                    fields = tail.split(None, 1)
-                    key = fields[0] if fields else ""
-                    value = fields[1] if len(fields) == 2 else ""
-                    quote = _quote_state(value, "")
-                    if command == "set" and block.section == "system settings" and key == "central-nat" and value == "enable":
-                        warnings.add("Central NAT requires manual review.")
-                        unsupported = True
-                    if block.retained and block.active is not None and key in _FIELDS[block.section].split():
-                        if command != "set" or not value or quote or _SECRET.search(value):
-                            block.fields.pop(key, None)
-                            block.fields["__uncertain__"] = ("yes",)
-                            warnings.add("An unsupported or redacted object setting requires manual review.")
-                        else:
-                            block.fields[key] = tuple(shlex.split(value))
+                reader.feed(raw.decode("utf-8-sig" if number == 1 else "utf-8").strip(), number)
     except UnicodeError:
         raise FortiGateError(f"FortiGate backup looks encrypted or is not UTF-8 text. {_EXPORT}") from None
     except OSError:
@@ -182,14 +220,7 @@ def load_fortigate(path: str | Path) -> FortiGateConfig:
         raise
     except ValueError:
         raise _syntax(number) from None
-    if blocks or quote or pem:
-        raise _syntax(number)
-    if not saw_config:
-        raise FortiGateError(f"No FortiOS configuration blocks found. {_EXPORT}")
-    if not objects:
-        unsupported = True
-        warnings.add("No supported policy or interface objects were recorded.")
-    return FortiGateConfig(objects, tuple(sorted(warnings)), unsupported)
+    return reader.finish(number)
 
 
 def _syntax(number: int) -> FortiGateError:

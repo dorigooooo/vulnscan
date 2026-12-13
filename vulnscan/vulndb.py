@@ -97,35 +97,42 @@ def match_product(service: ServiceEvidence) -> ProductMatch:
     non_application_prefixes = ("cpe:2.3:o:", "cpe:2.3:h:", "cpe:/o:", "cpe:/h:")
     application_cpes = [cpe for cpe in identity.cpes if not cpe.lower().startswith(non_application_prefixes)]
     if application_cpes:
-        parsed = {_cpe_parts(cpe) for cpe in application_cpes}
-        if len(parsed) != 1:
-            return ProductMatch(None, "Imported CPEs are ambiguous or use unsupported encoding.")
-        parts, = parsed
-        if parts is None:
-            return ProductMatch(None, "The imported CPE uses unsupported encoding.")
-        if parts[0] != "a" or any(part in {"*", "-"} for part in parts[1:4]):
-            return ProductMatch(None, "The imported application CPE lacks a specific product or version.")
-        if version and version != parts[3]:
-            return ProductMatch(None, "The imported version disagrees with the CPE version.")
-        reason = None
-        if parts[1:3] == ("nginx", "nginx"):
-            parts = ("a", "f5", *parts[2:])
-            reason = "The imported NGINX CPE uses a deprecated vendor name."
-        if vendor_product is not None and vendor_product != parts[1:3]:
-            return ProductMatch(None, "The product label disagrees with the imported CPE.")
-        if vendor_product is None and product:
-            label = " ".join(re.split(r"[ _-]+", product))
-            cpe_product = " ".join(re.split(r"[ _-]+", parts[2]))
-            if label not in {cpe_product, f"{parts[1]} {cpe_product}"}:
-                reason = reason or "The product label could not be corroborated against the imported CPE."
-        if identity.confidence is not None and identity.confidence < 10:
-            reason = reason or "The collector reported less than full identity confidence."
-        return ProductMatch(_format_cpe(parts), reason)
+        return _match_imported_cpe(application_cpes, vendor_product, product, version, identity.confidence)
 
     if vendor_product is None or not _RELEASE.fullmatch(version):
         return ProductMatch(None, "No exact application CPE or unambiguous product label and release were recorded.")
     parts = ("a", *vendor_product, version, *("*",) * 7)
     return ProductMatch(_format_cpe(parts), "The CPE was inferred from the product label and release.")
+
+
+def _match_imported_cpe(
+    application_cpes: list[str], vendor_product: tuple[str, str] | None, product: str, version: str,
+    confidence: int | None,
+) -> ProductMatch:
+    parsed = {_cpe_parts(cpe) for cpe in application_cpes}
+    if len(parsed) != 1:
+        return ProductMatch(None, "Imported CPEs are ambiguous or use unsupported encoding.")
+    parts, = parsed
+    if parts is None:
+        return ProductMatch(None, "The imported CPE uses unsupported encoding.")
+    if parts[0] != "a" or any(part in {"*", "-"} for part in parts[1:4]):
+        return ProductMatch(None, "The imported application CPE lacks a specific product or version.")
+    if version and version != parts[3]:
+        return ProductMatch(None, "The imported version disagrees with the CPE version.")
+    reason = None
+    if parts[1:3] == ("nginx", "nginx"):
+        parts = ("a", "f5", *parts[2:])
+        reason = "The imported NGINX CPE uses a deprecated vendor name."
+    if vendor_product is not None and vendor_product != parts[1:3]:
+        return ProductMatch(None, "The product label disagrees with the imported CPE.")
+    if vendor_product is None and product:
+        label = " ".join(re.split(r"[ _-]+", product))
+        cpe_product = " ".join(re.split(r"[ _-]+", parts[2]))
+        if label not in {cpe_product, f"{parts[1]} {cpe_product}"}:
+            reason = reason or "The product label could not be corroborated against the imported CPE."
+    if confidence is not None and confidence < 10:
+        reason = reason or "The collector reported less than full identity confidence."
+    return ProductMatch(_format_cpe(parts), reason)
 
 
 def _cpe_parts(value: str) -> tuple[str, ...] | None:

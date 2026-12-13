@@ -8,6 +8,7 @@ import re
 import stat
 import sys
 import webbrowser
+from collections.abc import Callable
 from datetime import UTC, datetime
 from importlib import import_module
 from ipaddress import IPv4Address, IPv6Address, ip_address
@@ -112,11 +113,16 @@ def create_app(reports_directory: str | Path, *, allow_remote: bool = False) -> 
         label = next((item["label"] for item in history if item["name"] == name), None)
         return render_template("dashboard.html", page=page, reports=history, report_label=label, **context)
 
-    @app.get("/assets/<asset>")
-    def assets(asset: str) -> Response:
-        if asset not in _ASSETS:
-            abort(404)
-        return Response((Path(__file__).parent / "assets" / asset).read_bytes(), mimetype=_ASSETS[asset])
+    _register_navigation(app, lambda: _report_list(root, metadata), get_report, render)
+    _register_overview(app, lambda: _report_list(root, metadata), get_report, render)
+    _register_findings(app, get_report, render)
+    return app
+
+
+def _register_navigation(
+    app: Flask, reports: Callable[[], list[dict]], get_report: Callable[[str], dict], render: Callable[..., str],
+) -> None:
+    app.add_url_rule("/assets/<asset>", endpoint="assets", view_func=_asset)
 
     @app.errorhandler(404)
     def missing(_error):
@@ -124,11 +130,11 @@ def create_app(reports_directory: str | Path, *, allow_remote: bool = False) -> 
 
     @app.get("/")
     def index() -> str:
-        reports = _report_list(root, metadata)
-        if not reports:
+        saved = reports()
+        if not saved:
             return render_template("dashboard.html", page="start", reports=[])
-        rows, paging = _paginate(reports)
-        return render_template("dashboard.html", page="index", reports=reports, report_rows=rows, paging=paging)
+        rows, paging = _paginate(saved)
+        return render_template("dashboard.html", page="index", reports=saved, report_rows=rows, paging=paging)
 
     @app.get("/start")
     def start() -> str:
@@ -141,11 +147,44 @@ def create_app(reports_directory: str | Path, *, allow_remote: bool = False) -> 
             abort(404)
         return redirect(url_for("overview", name=name))
 
+    @app.get("/compare")
+    def compare() -> str:
+        old, new = request.args.get("old", ""), request.args.get("new", "")
+        changes, error = _comparison(get_report, old, new)
+        return render("compare", old=old, new=new, changes=changes, error=error, name=new if changes else None)
+
+    @app.context_processor
+    def table_helpers() -> dict:
+        return {"query_url": _query_url, "sort_url": _sort_url, "status_label": _status}
+
+
+def _asset(asset: str) -> Response:
+    if asset not in _ASSETS:
+        abort(404)
+    return Response((Path(__file__).parent / "assets" / asset).read_bytes(), mimetype=_ASSETS[asset])
+
+
+def _comparison(get_report: Callable[[str], dict], old: str, new: str) -> tuple[dict | None, str | None]:
+    if not old or not new:
+        return None, None
+    previous, current = get_report(old), get_report(new)
+    try:
+        changes = compare_documents(previous, current, old, new)
+    except DiffError as exc:
+        return None, str(exc)
+    changes.pop("old_report")
+    changes.pop("new_report")
+    return changes, None
+
+
+def _register_overview(
+    app: Flask, reports: Callable[[], list[dict]], get_report: Callable[[str], dict], render: Callable[..., str],
+) -> None:
     @app.get("/reports/<name>")
     def overview(name: str) -> str:
         document = get_report(name)
         hosts, top_risks = report_views(document["hosts"], document["findings"])
-        history = _report_list(root, metadata)
+        history = reports()
         return render_template("dashboard.html", page="overview", name=name, report=document, hosts=hosts[:10],
                                top_risks=top_risks, reports=history, trend=_trend(history),
                                report_label=_label(document),
@@ -187,6 +226,8 @@ def create_app(reports_directory: str | Path, *, allow_remote: bool = False) -> 
         ] if isinstance(rows, list) else []
         return render("health", name=name, metrics=metrics)
 
+
+def _register_findings(app: Flask, get_report: Callable[[str], dict], render: Callable[..., str]) -> None:
     @app.get("/reports/<name>/findings")
     def find(name: str) -> str:
         return render_findings(name)
@@ -223,27 +264,6 @@ def create_app(reports_directory: str | Path, *, allow_remote: bool = False) -> 
         safe_key = key if isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9_.:|%-]{1,300}", key) else None
         return render("finding", name=name, item=item, safe_key=safe_key)
 
-    @app.get("/compare")
-    def compare() -> str:
-        old, new = request.args.get("old", ""), request.args.get("new", "")
-        changes = None
-        error = None
-        if old and new:
-            previous, current = get_report(old), get_report(new)
-            try:
-                changes = compare_documents(previous, current, old, new)
-                changes.pop("old_report")
-                changes.pop("new_report")
-            except DiffError as exc:
-                error = str(exc)
-        return render("compare", old=old, new=new, changes=changes, error=error, name=new if changes else None)
-
-    @app.context_processor
-    def table_helpers() -> dict:
-        return {"query_url": _query_url, "sort_url": _sort_url, "status_label": _status}
-
-    return app
-
 
 def _read_report(root: Path, name: str) -> dict:
     if not _REPORT_NAME.fullmatch(name):
@@ -264,25 +284,28 @@ def _read_report(root: Path, name: str) -> dict:
     if not isinstance(document.get("summary"), dict):
         raise DiffError("Report summary is missing")
     for host in document["hosts"]:
-        names = host.get("hostnames")
-        host["hostnames"] = [name for name in names if isinstance(name, str)] if isinstance(names, list) else []
+        host["hostnames"] = _strings(host.get("hostnames"))
     for finding in document["findings"]:
-        for field in ("title", "cpe_name", "product", "version", "kev_status", "review_reason", "description", "remediation"):
-            if not isinstance(finding.get(field), str):
-                finding[field] = None
-        if finding.get("severity") not in _SEVERITIES:
-            finding["severity"] = "Unrated"
-        if not isinstance(finding.get("evidence"), list):
-            finding["evidence"] = []
-        if not isinstance(finding.get("triage"), dict):
-            finding["triage"] = None
-        finding["firewall"] = _path_evidence(finding.get("firewall"))
-        if finding.get("firewall_priority") not in ("Elevated", "Review", "Lower"):
-            finding["firewall_priority"] = None
-        if finding.get("original_severity") not in _SEVERITIES:
-            finding["original_severity"] = "Unrated"
+        _normalize_finding(finding)
     document["firewall_exposure"] = _firewall_view(document.get("firewall_exposure"))
     return document
+
+
+def _normalize_finding(finding: dict) -> None:
+    for field in ("title", "cpe_name", "product", "version", "kev_status", "review_reason", "description", "remediation"):
+        if not isinstance(finding.get(field), str):
+            finding[field] = None
+    if finding.get("severity") not in _SEVERITIES:
+        finding["severity"] = "Unrated"
+    if not isinstance(finding.get("evidence"), list):
+        finding["evidence"] = []
+    if not isinstance(finding.get("triage"), dict):
+        finding["triage"] = None
+    finding["firewall"] = _path_evidence(finding.get("firewall"))
+    if finding.get("firewall_priority") not in ("Elevated", "Review", "Lower"):
+        finding["firewall_priority"] = None
+    if finding.get("original_severity") not in _SEVERITIES:
+        finding["original_severity"] = "Unrated"
 
 
 def _strings(value: object) -> list[str]:
