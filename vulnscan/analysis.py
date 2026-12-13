@@ -246,8 +246,10 @@ def _present(
 def show_results(files: ReportFiles) -> None:
     """Open the new report on an available loopback port or fall back to HTML."""
     try:
-        from .dashboard import create_app, run_dashboard
+        from .dashboard import MAX_REPORT_SIZE, create_app, run_dashboard
 
+        if files.json.stat().st_size > MAX_REPORT_SIZE:
+            raise OSError("The JSON report exceeds the dashboard's 64 MiB limit")
         app = create_app(files.json.parent)
         run_dashboard(app, IPv4Address("127.0.0.1"), 0, open_browser=True, report_name=files.json.name)
     except (ImportError, OSError, RuntimeError) as exc:
@@ -276,5 +278,4 @@ def _filter_inventory(
             "All imported hosts excluding " + ", ".join(excluded.address_ranges)
         )
     return inventory, "All imported hosts"
-
 

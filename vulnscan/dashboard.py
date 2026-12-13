@@ -28,7 +28,7 @@ from .report import FIREWALL_FINDING, FIREWALL_SECTION, report_views
 from .report_names import report_label, time_from_value
 
 _REPORT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,230}\.json")
-_MAX_REPORT_SIZE = 64 * 1024 * 1024
+MAX_REPORT_SIZE = 64 * 1024 * 1024
 _SEVERITIES = ("Critical", "High", "Medium", "Low", "Info", "Unrated")
 _ASSETS = {"theme.css": "text/css", "dashboard.js": "text/javascript", "favicon.svg": "image/svg+xml"}
 _PAGE_SIZE = 40
@@ -276,8 +276,8 @@ def _read_report(root: Path, name: str) -> dict:
         opened = os.fstat(stream.fileno())
         if not os.path.samestat(original, opened) or not stat.S_ISREG(opened.st_mode):
             raise ValueError("The report changed while opening it")
-        raw = stream.read(_MAX_REPORT_SIZE + 1)
-    if len(raw) > _MAX_REPORT_SIZE:
+        raw = stream.read(MAX_REPORT_SIZE + 1)
+    if len(raw) > MAX_REPORT_SIZE:
         raise ValueError("Report exceeds 64 MiB")
     document = json.loads(raw.decode("utf-8-sig"))
     report_snapshot(document, Path(name))

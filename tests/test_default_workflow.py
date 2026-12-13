@@ -35,3 +35,18 @@ def test_default_falls_back_to_saved_html_if_dashboard_cannot_start(tmp_path, mo
     report, = (tmp_path / "reports").glob("*.html")
     browser.assert_called_once_with(report.as_uri())
     assert "Opening the HTML report" in capsys.readouterr().err
+
+
+def test_large_reports_open_html_instead_of_an_unreadable_dashboard(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    source = tmp_path / "inventory.json"
+    source.write_text('{"hosts":[]}', encoding="utf-8")
+    monkeypatch.setattr(dashboard, "MAX_REPORT_SIZE", 1)
+    server = Mock()
+    monkeypatch.setattr(dashboard, "run_dashboard", server)
+    browser = Mock(return_value=True)
+    monkeypatch.setattr(analysis, "open_browser", browser)
+    assert cli.main([str(source)]) == 0
+    server.assert_not_called()
+    report, = (tmp_path / "reports").glob("*.html")
+    browser.assert_called_once_with(report.as_uri())

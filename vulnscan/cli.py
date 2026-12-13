@@ -26,8 +26,7 @@ _QUICK_HELP = """vulnscan opens an assessment from a saved Nmap XML or JSON file
   vulnscan serve      Open the latest saved report
   vulnscan compare    Compare the two latest reports
   vulnscan doctor     Check the local setup
-  vulnscan triage "192.0.2.10|tcp|23|service.telnet" --accept --reason "Lab only"
-                     Record a decision for a finding
+  vulnscan triage KEY --accept --reason "Lab only"   Record a finding decision
 
 Use --help-all for advanced options.
 """
